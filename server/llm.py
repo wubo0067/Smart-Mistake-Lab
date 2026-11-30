@@ -13,14 +13,17 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Optional
 
 import httpx
 
 from log import logger
+from tag_normalizer import canonical_tag_key, resolve_alias
 
 # ============== Prompt 管理 ==============
 
@@ -1328,16 +1331,15 @@ def resolve_model_hint_token_budget(model: str = "", api_url: str = "") -> int:
 
 
 def _normalize_text(text: str) -> str:
-    """将文本归一化为可比较的形式：去掉所有空白字符并转为小写。
+    """将文本归一化为可比较的形式：去掉所有空白字符、统一全半角并转为小写。
 
     Args:
         text: 原始文本，允许为 None 或空字符串
 
     Returns:
-        str: 去除所有空白、统一为小写后的文本；输入为 None/空时返回空字符串
+        str: 归一化后的文本；输入为 None/空时返回空字符串
     """
-    # 正则替换所有空白字符（空格、换行、制表符等）并转小写
-    return re.sub(r"\s+", "", text or "").lower()
+    return canonical_tag_key(text)
 
 
 def _merge_blacklist_knowledges(*groups: list[str] | None) -> list[str]:
@@ -1540,21 +1542,32 @@ def _format_blacklist_for_prompt(blacklist: list[str]) -> str:
 TAG_MAPPING_MIN_SCORE = 150
 
 
+def _extract_han_bigrams(text: str) -> set[str]:
+    """提取字符串中包含至少一个汉字的相邻双字符片段（用于词序相似度）。"""
+    bigrams: set[str] = set()
+    for idx in range(len(text) - 1):
+        bg = text[idx : idx + 2]
+        if re.search(r"[\u4e00-\u9fff]", bg):
+            bigrams.add(bg)
+    return bigrams
+
+
 def _map_tags_to_knowledge_points(
-    tags: list[str], knowledge_points: list[str]
+    tags: list[str], knowledge_points: list[str], subject: str = ""
 ) -> list[str]:
     """将模型自由生成的标签映射回本地全量知识点库。
 
-    使用多维打分策略（完全匹配、子串包含、公共汉字集合、双字符重合度）
-    将 AI 生成的非标准标签对齐到学科标准知识点名称。中文字符承载主要语义，
-    因此汉字重合的权重远高于字母数字重合（公式里的 a、b、sin 等）。
-
-    只有得分达到 TAG_MAPPING_MIN_SCORE 的标签才会被采纳；置信度不足的标签
-    直接丢弃，避免把公式片段、口语描述强行映射成无关考点。
+    映射顺序：
+    1. 归一化精确一致 / 显式别名表直达（零误伤处理历史改名与常见简写）；
+    2. 子串包含 + IDF 加权多维打分：按特征在考点库中的逆文档频率（IDF）加权，
+       突出核心区分词（如「菱形」「A 字」「SAS」「故障」「断路」），压低高频泛词
+       （如「相似三角形」「判定与性质」）权重，并结合词级字母数字词元与覆盖率修正；
+    3. 只有得分达到 TAG_MAPPING_MIN_SCORE 的标签才会被采纳；公式片段与口语描述直接丢弃。
 
     Args:
         tags: AI 模型返回的标签字符串列表
         knowledge_points: 当前学科标准知识点库全量列表
+        subject: 可选学科名称（用于显式别名表定位）
 
     Returns:
         list[str]: 映射对齐并去重后的标准标签列表；考点库为空时原样返回入参
@@ -1562,11 +1575,32 @@ def _map_tags_to_knowledge_points(
     if not tags or not knowledge_points:
         return tags
 
-    # 预先归一化标准知识点，结构为 [(normalized_point, original_point)]
-    normalized_points = [(_normalize_text(point), point) for point in knowledge_points]
+    kp_set = set(knowledge_points)
+    # 预先提取各标准考点的特征并统计文档频率（DF）
+    point_features: list[tuple[str, str, set[str], set[str], set[str]]] = []
+    han_df: Counter[str] = Counter()
+    bg_df: Counter[str] = Counter()
+    alnum_df: Counter[str] = Counter()
+
+    for point in knowledge_points:
+        norm_p = _normalize_text(point)
+        if not norm_p:
+            continue
+        p_han = set(re.findall(r"[\u4e00-\u9fff]", norm_p))
+        p_bg = _extract_han_bigrams(norm_p)
+        p_alnum = set(re.findall(r"[a-z0-9]+", norm_p))
+        point_features.append((norm_p, point, p_han, p_bg, p_alnum))
+        han_df.update(p_han)
+        bg_df.update(p_bg)
+        alnum_df.update(p_alnum)
+
+    total_points = max(1, len(point_features))
+
+    def _idf(df_count: int) -> float:
+        return math.log((total_points + 1) / (df_count + 1)) + 1.0
+
     mapped: list[str] = []
 
-    # 遍历 AI 输出的每一个标签
     for tag in tags:
         if not isinstance(tag, str):
             continue
@@ -1574,54 +1608,55 @@ def _map_tags_to_knowledge_points(
         if not normalized_tag:
             continue
 
-        best_score = -1
-        best_point = ""
-        # 汉字与字母数字分开统计：前者是主要语义载体，后者多为公式符号
-        tag_han = set(re.findall(r"[\u4e00-\u9fff]", normalized_tag))
-        tag_alnum = set(re.findall(r"[A-Za-z0-9]", normalized_tag))
+        # 1. 显式别名表精确直达（防止历史改名/简写被模糊规则误吸）
+        alias_hit = resolve_alias(tag, subject=subject, allowed_targets=kp_set)
+        if alias_hit:
+            if alias_hit not in mapped:
+                mapped.append(alias_hit)
+            continue
 
-        # 遍历标准库考点，计算匹配得分
-        for normalized_point, point in normalized_points:
-            if not normalized_point:
-                continue
-            # 1. 完全一致匹配：赋予绝对最高分 10^9，直接退出内层循环
-            if normalized_tag == normalized_point:
+        best_score = -1.0
+        best_point = ""
+        tag_han = set(re.findall(r"[\u4e00-\u9fff]", normalized_tag))
+        tag_bg = _extract_han_bigrams(normalized_tag)
+        tag_alnum = set(re.findall(r"[a-z0-9]+", normalized_tag))
+
+        for norm_p, point, p_han, p_bg, p_alnum in point_features:
+            # 2. 归一化完全一致：赋予绝对最高分，直接退出内层循环
+            if normalized_tag == norm_p:
                 best_score = 10**9
                 best_point = point
                 break
 
-            score = 0
-            # 2. 子串包含加分（限制最短长度，避免单个汉字把标签"碰瓷"到无关考点）
-            if len(normalized_tag) >= 2 and normalized_tag in normalized_point:
-                score += 1000 + len(normalized_tag)
-            if len(normalized_point) >= 2 and normalized_point in normalized_tag:
-                score += 900 + len(normalized_point)
+            score = 0.0
+            # 3. 子串包含加分（限制最短长度，结合长度接近度避免被超长条目吸走）
+            if len(normalized_tag) >= 2 and normalized_tag in norm_p:
+                score += 1000.0 + len(normalized_tag) * 4.0 - (len(norm_p) - len(normalized_tag)) * 0.5
+            if len(norm_p) >= 2 and norm_p in normalized_tag:
+                score += 900.0 + len(norm_p) * 4.0
 
-            # 3. 共有字符加分：汉字每字 40 分，字母数字每字 3 分
-            point_han = set(re.findall(r"[\u4e00-\u9fff]", normalized_point))
-            point_alnum = set(re.findall(r"[A-Za-z0-9]", normalized_point))
-            score += len(tag_han & point_han) * 40
-            score += len(tag_alnum & point_alnum) * 3
+            # 4. IDF 加权汉字集合与 2-gram 重合分
+            han_overlap = tag_han & p_han
+            if han_overlap:
+                han_score = sum(_idf(han_df[ch]) for ch in han_overlap) * 8.0
+                bg_score = sum(_idf(bg_df[bg]) for bg in (tag_bg & p_bg)) * 12.0
+                # 词级字母数字模型标记（如 aa / sas / sss / a / 8 / k），仅在已有汉字重合时计分
+                alnum_score = sum(_idf(alnum_df[tok]) for tok in (tag_alnum & p_alnum)) * 45.0
+                # 覆盖率修正：提高与候选考点本身篇幅更契合的条目权重
+                coverage = 0.6 + 0.4 * (len(han_overlap) / max(1, len(p_han)))
+                # 首段前缀一致小幅加分（如 "家庭电路：..." 优先于长复合句）
+                prefix_bonus = 35.0 if len(normalized_tag) >= 4 and len(norm_p) >= 4 and normalized_tag[:4] == norm_p[:4] else 0.0
+                score += (han_score + bg_score + alnum_score) * coverage + prefix_bonus
 
-            # 4. 2-gram（相邻双字符）公共片段加分，有效衡量词序相似度；
-            #    含汉字的片段按汉字权重计，纯公式片段按低权重计
-            for idx in range(len(normalized_tag) - 1):
-                bigram = normalized_tag[idx : idx + 2]
-                if not bigram or bigram not in normalized_point:
-                    continue
-                score += 40 if re.search(r"[\u4e00-\u9fff]", bigram) else 3
-
-            # 若当前得分刷新最高纪录，则记录该候选标准点
             if score > best_score:
                 best_score = score
                 best_point = point
 
-        # 置信度不足：说明只是零散字符重合，丢弃而不是硬映射到无关考点
+        # 置信度不足：说明只是零散字符或纯公式重合，直接丢弃
         if not best_point or best_score < TAG_MAPPING_MIN_SCORE:
             logger.info(f"[LLM] 标签「{tag}」与考点库匹配置信度不足，已丢弃")
             continue
 
-        # 映射去重入库
         if best_point not in mapped:
             mapped.append(best_point)
 
@@ -2864,6 +2899,7 @@ async def analyze_image(
     result["tags"] = _map_tags_to_knowledge_points(
         result.get("tags", []),
         _filter_blacklisted(cfg.get("knowledge_points") or [], effective_blacklist),
+        subject=subject,
     )
     # 映射函数在考点库为空（未知学科）时会原样返回模型标签，因此映射后
     # 再按黑名单兜底过滤一次，保证禁用知识点不会落库

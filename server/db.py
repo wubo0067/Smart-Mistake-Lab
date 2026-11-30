@@ -2,6 +2,7 @@ import sqlite3
 import json
 import os
 import contextvars
+from collections import Counter
 from log import logger
 from datetime import datetime
 from path_resolver import to_db_image_path
@@ -793,6 +794,111 @@ def update_image_meta(
         )
         conn.commit()
     conn.close()
+
+
+def get_image_subject(file_path: str) -> str | None:
+    """按图片路径查询已入库记录的学科名称；未找到则返回 None。"""
+    if not file_path:
+        return None
+    image_dir = get_config_value("image_dir") or ""
+    storage_path = to_db_image_path(file_path, image_dir)
+    candidates = [storage_path]
+    for candidate in _build_path_candidates(file_path):
+        if candidate not in candidates:
+            candidates.append(candidate)
+
+    conn = get_db()
+    try:
+        placeholders = ", ".join("?" for _ in candidates)
+        row = conn.execute(
+            f"SELECT subject FROM images WHERE file_path IN ({placeholders}) LIMIT 1",
+            candidates,
+        ).fetchone()
+        return row["subject"] if row else None
+    finally:
+        conn.close()
+
+
+def get_subject_tag_stats(subject: str) -> list[dict]:
+    """统计指定学科当前题库中所有知识点标签及其出现题数（按题数倒序）。"""
+    conn = get_db()
+    try:
+        rows = conn.execute(
+            "SELECT tags FROM images WHERE subject = ?",
+            (subject,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    counts: Counter[str] = Counter()
+    for row in rows:
+        try:
+            tags = json.loads(row["tags"] or "[]")
+        except (TypeError, json.JSONDecodeError):
+            tags = []
+        if not isinstance(tags, list):
+            continue
+        # 同题去重后再计题数
+        for t in dict.fromkeys(t for t in tags if isinstance(t, str) and t):
+            counts[t] += 1
+
+    return [
+        {"name": tag, "count": cnt}
+        for tag, cnt in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+
+
+def merge_subject_tags(
+    subject: str, source_tags: list[str], target_tag: str
+) -> dict:
+    """在单事务内将指定学科下的若干 source_tags 原子合并为 target_tag（同题自动去重）。"""
+    if not subject or not isinstance(subject, str):
+        raise ValueError("subject 不能为空")
+    target = (target_tag or "").strip()
+    if not target:
+        raise ValueError("target_tag 不能为空")
+    source_set = {t for t in (source_tags or []) if isinstance(t, str) and t and t != target}
+    if not source_set:
+        return {"updated_count": 0, "target_tag": target}
+
+    conn = get_db()
+    try:
+        rows = conn.execute(
+            "SELECT id, tags FROM images WHERE subject = ?",
+            (subject,),
+        ).fetchall()
+        updates: list[tuple[str, str, int]] = []
+        now_ts = _now()
+        for row in rows:
+            try:
+                old_tags = json.loads(row["tags"] or "[]")
+            except (TypeError, json.JSONDecodeError):
+                old_tags = []
+            if not isinstance(old_tags, list) or not any(t in source_set for t in old_tags):
+                continue
+
+            new_tags: list[str] = []
+            seen: set[str] = set()
+            for t in old_tags:
+                if not isinstance(t, str) or not t:
+                    continue
+                mapped = target if t in source_set else t
+                if mapped not in seen:
+                    seen.add(mapped)
+                    new_tags.append(mapped)
+
+            if new_tags != old_tags:
+                updates.append((json.dumps(new_tags, ensure_ascii=False), now_ts, row["id"]))
+
+        if updates:
+            with conn:
+                conn.executemany(
+                    "UPDATE images SET tags = ?, indexed_at = ? WHERE id = ?",
+                    updates,
+                )
+        return {"updated_count": len(updates), "target_tag": target}
+    finally:
+        conn.close()
 
 
 def get_focus_practice_images(subject: str | None = None) -> list[dict]:

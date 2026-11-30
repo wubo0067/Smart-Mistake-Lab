@@ -5,6 +5,7 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
+import { canonicalTagKey, filterAndSortTags, splitHighlightSegments } from './src/utils/tagSearch.js';
 
 function formatTime(ts) {
   if (!ts) return '';
@@ -229,6 +230,16 @@ const API = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
+    })).json();
+  },
+  async getKnowledgePoints(subject) {
+    return (await apiFetch(`/api/knowledge-points?subject=${encodeURIComponent(subject)}`)).json();
+  },
+  async mergeTags(subject, sourceTags, targetTag) {
+    return (await apiFetch('/api/tags/merge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subject, source_tags: sourceTags, target_tag: targetTag })
     })).json();
   },
   imageUrl(filePath) {
@@ -732,6 +743,104 @@ const CSS = `
   border-radius: 999px; width: 28px; height: 28px;
   display: flex; align-items: center; justify-content: center;
   cursor: pointer; flex-shrink: 0;
+}
+
+/* Knowledge-point autocomplete input */
+.mnb .tag-ac-wrap { position: relative; flex: 1; min-width: 0; }
+.mnb .tag-ac-row { display: flex; gap: 8px; align-items: center; width: 100%; }
+.mnb .tag-ac-row input {
+  border: 1.5px dashed var(--grid); border-radius: 999px;
+  padding: 5px 12px; font-size: 12.5px; flex: 1; min-width: 0;
+  background: var(--paper); color: var(--ink); font-family: inherit; outline: none;
+}
+.mnb .tag-ac-row input:focus { border-color: var(--accent-2); border-style: solid; }
+.mnb .tag-ac-btn {
+  border: 1.5px solid var(--ink); background: var(--paper); color: var(--ink);
+  border-radius: 999px; width: 28px; height: 28px;
+  display: flex; align-items: center; justify-content: center;
+  cursor: pointer; flex-shrink: 0; transition: all .12s;
+}
+.mnb .tag-ac-btn:hover { background: var(--ink); color: var(--paper); }
+.mnb .tag-ac-dropdown {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 60;
+  background: var(--card); border: 1.5px solid var(--ink); border-radius: 8px;
+  box-shadow: 0 8px 22px rgba(37, 54, 84, 0.16);
+  max-height: 240px; overflow-y: auto; padding: 4px;
+}
+.mnb .tag-ac-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; padding: 6px 8px; border: none; border-radius: 6px;
+  background: transparent; color: var(--ink); font-size: 12.5px;
+  text-align: left; cursor: pointer; font-family: inherit;
+}
+.mnb .tag-ac-item:hover, .mnb .tag-ac-item.active {
+  background: rgba(76, 154, 142, 0.12);
+}
+.mnb .tag-ac-name {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 12px;
+}
+.mnb .tag-ac-badge {
+  font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px;
+  flex-shrink: 0; white-space: nowrap;
+}
+.mnb .tag-ac-badge.std {
+  background: rgba(76, 154, 142, 0.16); color: var(--accent-2-ink);
+  border: 1px solid rgba(76, 154, 142, 0.35);
+}
+.mnb .tag-ac-badge.custom {
+  background: var(--paper); color: var(--ink-soft);
+  border: 1px solid var(--grid);
+}
+.mnb .tag-ac-create {
+  color: var(--margin); font-weight: 600;
+  border-top: 1px dashed var(--grid); margin-top: 2px; padding-top: 7px;
+}
+.mnb .tag-ac-empty {
+  padding: 8px 10px; font-size: 12px; color: var(--pencil); text-align: center;
+}
+
+/* Config tab: Tag manager */
+.mnb .tag-mgr-controls {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap; margin-bottom: 10px;
+}
+.mnb .tag-mgr-search {
+  border: 1.5px solid var(--grid); border-radius: 6px;
+  padding: 5px 10px; font-size: 12.5px; color: var(--ink);
+  background: var(--paper); font-family: inherit; outline: none; min-width: 200px;
+}
+.mnb .tag-mgr-search:focus { border-color: var(--accent-2); }
+.mnb .tag-mgr-list {
+  max-height: 260px; overflow-y: auto;
+  border: 1.5px solid var(--grid); border-radius: 8px; background: var(--paper);
+  padding: 6px; display: flex; flex-direction: column; gap: 3px;
+}
+.mnb .tag-mgr-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 12.5px;
+  transition: background .1s;
+}
+.mnb .tag-mgr-row:hover { background: #F5F3EC; }
+.mnb .tag-mgr-row.checked { background: rgba(199, 75, 75, 0.08); }
+.mnb .tag-mgr-row input[type="checkbox"] {
+  accent-color: var(--margin); cursor: pointer; flex-shrink: 0;
+}
+.mnb .tag-mgr-name {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 12px; color: var(--ink);
+}
+.mnb .tag-mgr-count {
+  font-size: 11.5px; color: var(--ink-soft); flex-shrink: 0;
+}
+.mnb .tag-mgr-merge-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px;
+}
+.mnb .tag-mgr-confirm {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-top: 10px; padding: 8px 12px; border-radius: 8px;
+  background: rgba(227, 179, 65, 0.16); border: 1.5px solid var(--accent);
+  font-size: 12.5px; color: var(--ink);
 }
 
 /* Scan tab */
@@ -1394,18 +1503,23 @@ const CSS = `
 /* Tag sidebar */
 .mnb .tag-sidebar {
   flex: 0 0 240px; max-height: none;
-  overflow-y: auto;
+  display: flex; flex-direction: column; overflow: hidden;
   border: 1.5px solid var(--grid); border-radius: 10px;
-  padding: 16px; background: rgba(255,255,255,0.6);
+  padding: 14px 12px; background: rgba(255,255,255,0.6);
 }
 .mnb .tag-sidebar-header {
   display: flex; align-items: center; justify-content: space-between;
-  margin-bottom: 12px; padding-bottom: 8px;
+  margin-bottom: 10px; padding-bottom: 8px;
   border-bottom: 1px solid var(--grid);
+  flex-shrink: 0;
 }
 .mnb .tag-sidebar-title {
   font-family: "Songti SC", "STSong", serif;
   font-size: 15px; font-weight: 700; color: var(--ink);
+  display: inline-flex; align-items: center; gap: 4px;
+}
+.mnb .tag-sidebar-sel-count {
+  font-family: inherit; font-size: 12px; font-weight: 600; color: var(--margin);
 }
 .mnb .tag-sidebar-clear {
   border: 1px dashed var(--pencil); background: none; color: var(--pencil);
@@ -1413,7 +1527,71 @@ const CSS = `
   cursor: pointer; transition: all .12s;
 }
 .mnb .tag-sidebar-clear:hover { border-color: var(--margin); color: var(--margin); }
-.mnb .tag-sidebar-list { display: flex; flex-direction: column; gap: 5px; }
+.mnb .tag-mode-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  margin-bottom: 8px; flex-shrink: 0;
+}
+.mnb .tag-mode-label {
+  font-size: 11.5px; color: var(--ink-soft); font-weight: 600; white-space: nowrap;
+}
+.mnb .tag-mode-group {
+  display: inline-flex; border: 1px solid var(--grid); border-radius: 6px;
+  overflow: hidden; background: var(--paper);
+}
+.mnb .tag-mode-btn {
+  border: none; background: transparent; color: var(--ink-soft);
+  padding: 3px 8px; font-size: 11.5px; font-weight: 600;
+  cursor: pointer; font-family: inherit; transition: all .12s;
+}
+.mnb .tag-mode-btn + .tag-mode-btn { border-left: 1px solid var(--grid); }
+.mnb .tag-mode-btn:hover { background: #F5F3EC; color: var(--ink); }
+.mnb .tag-mode-btn.active {
+  background: var(--accent-2); color: #fff;
+}
+.mnb .tag-sidebar-search {
+  display: flex; align-items: center; gap: 6px;
+  padding: 5px 8px; margin-bottom: 8px; flex-shrink: 0;
+  border: 1.5px solid var(--grid); border-radius: 7px;
+  background: var(--paper); transition: border-color .15s;
+}
+.mnb .tag-sidebar-search:focus-within { border-color: var(--accent-2); }
+.mnb .tag-sidebar-search-icon { color: var(--ink-soft); flex-shrink: 0; }
+.mnb .tag-sidebar-search input {
+  border: none; background: transparent; outline: none;
+  width: 100%; min-width: 0; font-size: 12.5px; color: var(--ink);
+  font-family: inherit; padding: 1px 0;
+}
+.mnb .tag-sidebar-search input::placeholder { color: var(--pencil); }
+.mnb .tag-sidebar-search-clear {
+  border: none; background: none; color: var(--pencil);
+  padding: 2px; border-radius: 4px; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+.mnb .tag-sidebar-search-clear:hover { color: var(--margin); background: rgba(199,75,75,0.08); }
+.mnb .tag-sidebar-match-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  margin-bottom: 8px; padding: 0 2px; flex-shrink: 0;
+}
+.mnb .tag-sidebar-match-info {
+  font-size: 11.5px; color: var(--ink-soft);
+}
+.mnb .tag-sidebar-select-all {
+  border: 1px solid var(--accent-2); background: var(--paper); color: var(--accent-2-ink);
+  border-radius: 999px; padding: 2px 9px; font-size: 11.5px; font-weight: 600;
+  cursor: pointer; font-family: inherit; transition: all .12s; white-space: nowrap;
+}
+.mnb .tag-sidebar-select-all:hover { background: var(--accent-2); color: #fff; }
+.mnb .tag-sidebar-select-all.active {
+  border-color: var(--margin); color: var(--margin); background: var(--paper);
+}
+.mnb .tag-sidebar-select-all.active:hover { background: var(--margin); color: #fff; }
+.mnb .tag-sidebar-list {
+  display: flex; flex-direction: column; gap: 4px;
+  flex: 1; min-height: 0; overflow-y: auto; padding-right: 2px;
+}
+.mnb .tag-sidebar-divider {
+  height: 1px; background: var(--grid); margin: 4px 2px; flex-shrink: 0;
+}
 .mnb .sidebar-tag {
   display: flex; align-items: center; justify-content: space-between;
   width: 100%; padding: 7px 10px; border-radius: 7px;
@@ -1422,13 +1600,26 @@ const CSS = `
   font-family: inherit; font-size: 13px; color: var(--ink-soft);
 }
 .mnb .sidebar-tag:hover { background: #F5F3EC; border-color: var(--grid); }
+.mnb .sidebar-tag.kb-focus {
+  border-color: var(--accent-2); background: rgba(76, 154, 142, 0.10);
+}
 .mnb .sidebar-tag.active {
   background: var(--margin); color: #fff; border-color: var(--margin); font-weight: 600;
+}
+.mnb .sidebar-tag.active.kb-focus {
+  box-shadow: 0 0 0 2px var(--accent-2);
 }
 .mnb .sidebar-tag.active .sidebar-tag-count { color: rgba(255,255,255,0.75); }
 .mnb .sidebar-tag-name {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;
   font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 12.5px;
+}
+.mnb .tag-hl {
+  background: rgba(227, 179, 65, 0.42); color: inherit;
+  border-radius: 2px; padding: 0 1px;
+}
+.mnb .sidebar-tag.active .tag-hl {
+  background: rgba(255, 255, 255, 0.28); color: #fff;
 }
 
 /* View type select */
@@ -1461,8 +1652,15 @@ const CSS = `
   font-size: 12px; color: var(--pencil); font-weight: 400; margin-left: 6px; flex-shrink: 0;
 }
 .mnb .tag-sidebar-empty {
-  font-size: 12.5px; color: var(--pencil); text-align: center; padding: 20px 0;
+  font-size: 12.5px; color: var(--pencil); text-align: center; padding: 20px 6px;
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
 }
+.mnb .tag-sidebar-reset-search {
+  border: 1px dashed var(--accent-2); background: none; color: var(--accent-2-ink);
+  border-radius: 999px; padding: 3px 10px; font-size: 11.5px; font-weight: 600;
+  cursor: pointer; font-family: inherit; transition: all .12s;
+}
+.mnb .tag-sidebar-reset-search:hover { background: var(--accent-2); color: #fff; }
 
 /* Library main area：卡片列表在此区域内部滚动 */
 .mnb .library-main { flex: 1; min-width: 0; overflow-y: auto; }
@@ -1481,8 +1679,9 @@ const CSS = `
   .mnb .shell { min-height: 0; }
   .mnb .panel.library-panel { flex: 0 0 auto; min-height: 0; height: auto; max-height: none; overflow: visible; }
   .mnb .library-layout { flex-direction: column; align-items: flex-start; }
-  .mnb .tag-sidebar { flex: none; width: 100%; max-height: none; position: static; }
-  .mnb .tag-sidebar-list { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+  .mnb .tag-sidebar { flex: none; width: 100%; max-height: none; position: static; overflow: visible; }
+  .mnb .tag-sidebar-list { flex-direction: row; flex-wrap: wrap; gap: 6px; overflow-y: visible; }
+  .mnb .tag-sidebar-divider { width: 100%; margin: 2px 0; }
   .mnb .sidebar-tag { width: auto; }
   .mnb .library-main { overflow-y: visible; }
 }
@@ -2193,6 +2392,239 @@ function TagPill({ tag, onDelete, onEdit }) {
       <button onClick={() => setEditing(true)} title="编辑"><Edit3 size={10} /></button>
       <button onClick={() => onDelete(tag)} title="删除"><X size={11} /></button>
     </span>
+  );
+}
+
+// 知识点智能联想输入框：优先匹配当前学科标准考点与已有标签（支持拼音/全半角/多关键词），
+// 同时允许在未命中时显式新建自定义标签。
+function TagAutocompleteInput({
+  value,
+  onChange,
+  onSelect,
+  standardPoints = [],
+  existingTags = [],
+  excludeTags = [],
+  placeholder = '搜索标准考点或输入新标签…',
+  allowCreate = true,
+  showAddButton = true,
+  buttonTitle = '添加知识点',
+  style,
+}) {
+  const [open, setOpen] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(0);
+  const wrapRef = useRef(null);
+  const inputRef = useRef(null);
+
+  const excludeKeySet = useMemo(
+    () => new Set((excludeTags || []).map(canonicalTagKey).filter(Boolean)),
+    [excludeTags]
+  );
+
+  // 汇总全部已知候选（标准考点 + 题库已有自定义标签），保留规范化索引以防手打变体
+  const { candidatePairs, metaMap, knownByKey } = useMemo(() => {
+    const existingCountMap = new Map();
+    for (const item of existingTags || []) {
+      if (item && typeof item.name === 'string') {
+        existingCountMap.set(item.name, item.count || 0);
+      }
+    }
+
+    const meta = new Map();
+    const byKey = new Map();
+
+    for (const p of standardPoints || []) {
+      if (typeof p !== 'string' || !p.trim()) continue;
+      const key = canonicalTagKey(p);
+      if (key && !byKey.has(key)) byKey.set(key, p);
+      if (key && excludeKeySet.has(key)) continue;
+      if (!meta.has(p)) {
+        meta.set(p, { isStandard: true, count: existingCountMap.get(p) || 0 });
+      }
+    }
+
+    for (const item of existingTags || []) {
+      const name = item?.name;
+      if (typeof name !== 'string' || !name.trim()) continue;
+      const key = canonicalTagKey(name);
+      if (key && !byKey.has(key)) byKey.set(key, name);
+      if (key && excludeKeySet.has(key)) continue;
+      if (!meta.has(name)) {
+        meta.set(name, { isStandard: false, count: item.count || 0 });
+      }
+    }
+
+    const pairs = Array.from(meta.entries())
+      .sort((a, b) => (b[1].count - a[1].count) || (Number(b[1].isStandard) - Number(a[1].isStandard)))
+      .map(([name, info]) => [name, info.count]);
+
+    return { candidatePairs: pairs, metaMap: meta, knownByKey: byKey };
+  }, [standardPoints, existingTags, excludeKeySet]);
+
+  const trimmed = (value || '').trim();
+  const inputKey = canonicalTagKey(trimmed);
+  const exactKnownTag = inputKey ? knownByKey.get(inputKey) : null;
+  const alreadyExcluded = inputKey ? excludeKeySet.has(inputKey) : false;
+
+  const matchedOptions = useMemo(() => {
+    return filterAndSortTags(candidatePairs, value).slice(0, 12);
+  }, [candidatePairs, value]);
+
+  const canShowCreate = Boolean(allowCreate && trimmed && !exactKnownTag && !alreadyExcluded);
+
+  const dropdownItems = useMemo(() => {
+    const items = matchedOptions.map((m) => ({
+      type: 'pick',
+      tag: m.tag,
+      ranges: m.ranges,
+      meta: metaMap.get(m.tag) || { isStandard: false, count: 0 },
+    }));
+    if (canShowCreate) {
+      items.push({ type: 'create', tag: trimmed, ranges: [], meta: null });
+    }
+    return items;
+  }, [matchedOptions, canShowCreate, trimmed, metaMap]);
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [value]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocDown = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [open]);
+
+  function commitTag(chosen) {
+    if (!chosen) return;
+    onSelect(chosen);
+    setOpen(false);
+    setActiveIdx(0);
+  }
+
+  function handleCommitByButton() {
+    if (!trimmed) return;
+    if (exactKnownTag) {
+      if (!alreadyExcluded) commitTag(exactKnownTag);
+      else setOpen(false);
+      return;
+    }
+    if (allowCreate && !alreadyExcluded) {
+      commitTag(trimmed);
+    }
+  }
+
+  function handleKeyDown(e) {
+    if (e.nativeEvent?.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') {
+      if (open) {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+      }
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!open) { setOpen(true); return; }
+      if (dropdownItems.length > 0) {
+        setActiveIdx((prev) => (prev + 1) % dropdownItems.length);
+      }
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!open) { setOpen(true); return; }
+      if (dropdownItems.length > 0) {
+        setActiveIdx((prev) => (prev - 1 + dropdownItems.length) % dropdownItems.length);
+      }
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (open && dropdownItems.length > 0) {
+        const idx = Math.min(activeIdx, dropdownItems.length - 1);
+        const item = dropdownItems[idx];
+        if (item) {
+          commitTag(item.tag);
+          return;
+        }
+      }
+      handleCommitByButton();
+    }
+  }
+
+  return (
+    <div className="tag-ac-wrap" ref={wrapRef} style={style}>
+      <div className="tag-ac-row">
+        <input
+          ref={inputRef}
+          type="text"
+          placeholder={placeholder}
+          value={value}
+          onFocus={() => setOpen(true)}
+          onChange={(e) => {
+            onChange(e.target.value);
+            if (!open) setOpen(true);
+          }}
+          onKeyDown={handleKeyDown}
+        />
+        {showAddButton && (
+          <button type="button" className="tag-ac-btn" onClick={handleCommitByButton} title={buttonTitle}>
+            <Plus size={14} />
+          </button>
+        )}
+      </div>
+      {open && (dropdownItems.length > 0 || trimmed) && (
+        <div className="tag-ac-dropdown">
+          {dropdownItems.length > 0 ? (
+            dropdownItems.map((item, idx) => (
+              <button
+                key={`${item.type}:${item.tag}`}
+                type="button"
+                className={
+                  'tag-ac-item' +
+                  (item.type === 'create' ? ' tag-ac-create' : '') +
+                  (idx === activeIdx ? ' active' : '')
+                }
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  commitTag(item.tag);
+                }}
+                title={item.tag}
+              >
+                <span className="tag-ac-name">
+                  {item.type === 'create' ? (
+                    `+ 新建自定义标签「${item.tag}」`
+                  ) : item.ranges && item.ranges.length > 0 ? (
+                    splitHighlightSegments(item.tag, item.ranges).map((seg, sIdx) =>
+                      seg.highlight ? <mark key={sIdx} className="tag-hl">{seg.text}</mark> : seg.text
+                    )
+                  ) : (
+                    item.tag
+                  )}
+                </span>
+                {item.type === 'pick' && item.meta && (
+                  <span className={'tag-ac-badge ' + (item.meta.isStandard ? 'std' : 'custom')}>
+                    {item.meta.isStandard
+                      ? (item.meta.count > 0 ? `标准 · ${item.meta.count}` : '标准')
+                      : `已有 · ${item.meta.count}`}
+                  </span>
+                )}
+              </button>
+            ))
+          ) : (
+            <div className="tag-ac-empty">
+              {alreadyExcluded ? '当前题目已包含该知识点' : '未匹配到候选知识点'}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -3559,6 +3991,11 @@ export default function App() {
   const [libLoaded, setLibLoaded] = useState(false);
   const [query, setQuery] = useState('');
   const [selectedTags, setSelectedTags] = useState([]);
+  const [tagQuery, setTagQuery] = useState('');
+  const [tagMatchMode, setTagMatchMode] = useState('and'); // 'and' | 'or'
+  const [tagActiveIdx, setTagActiveIdx] = useState(0);
+  const tagSearchInputRef = useRef(null);
+  const tagItemRefs = useRef(new Map());
   const [dateFilterEnabled, setDateFilterEnabled] = useState(false);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -3581,6 +4018,18 @@ export default function App() {
   const [focusRemindersLoading, setFocusRemindersLoading] = useState(false);
   const [focusMaxPerSubject, setFocusMaxPerSubject] = useState(10);
   const [focusSubjects, setFocusSubjects] = useState([]);
+
+  // --- Knowledge points cache & Tag Manager (配置&统计 tab) ---
+  const [kpCache, setKpCache] = useState({});
+  const kpLoadingRef = useRef(new Set());
+  const [tagMgrSubject, setTagMgrSubject] = useState('数学');
+  const [tagMgrFilter, setTagMgrFilter] = useState('non_standard'); // 'non_standard' | 'all'
+  const [tagMgrSearch, setTagMgrSearch] = useState('');
+  const [tagMgrSelected, setTagMgrSelected] = useState([]);
+  const [tagMgrTarget, setTagMgrTarget] = useState('');
+  const [tagMgrBusy, setTagMgrBusy] = useState(false);
+  const [tagMgrMsg, setTagMgrMsg] = useState('');
+  const [tagMgrConfirmOpen, setTagMgrConfirmOpen] = useState(false);
 
   // --- AI Token 统计（配置&统计 tab）---
   const [tokenStats, setTokenStats] = useState(null);
@@ -3704,6 +4153,62 @@ export default function App() {
     }).catch(() => { loadConfig(); });
   }, []);
 
+  async function ensureKnowledgePoints(subject, force = false) {
+    const subj = (subject || '').trim();
+    if (!subj) return;
+    if (!force && kpCache[subj]) return;
+    if (kpLoadingRef.current.has(subj)) return;
+    kpLoadingRef.current.add(subj);
+    try {
+      const data = await API.getKnowledgePoints(subj);
+      setKpCache((prev) => ({
+        ...prev,
+        [subj]: {
+          standard: Array.isArray(data.standard) ? data.standard : [],
+          existing: Array.isArray(data.existing) ? data.existing : [],
+        },
+      }));
+    } catch (e) {
+      console.error('load knowledge points failed', subj, e);
+    } finally {
+      kpLoadingRef.current.delete(subj);
+    }
+  }
+
+  function getScanFileSubject(filePath) {
+    if (!filePath || !scanData?.by_subject) return '';
+    for (const [subj, group] of Object.entries(scanData.by_subject)) {
+      const list = [...(group.unindexed || []), ...(group.indexed || [])];
+      if (list.some((img) => img.file_path === filePath)) return subj;
+    }
+    return '';
+  }
+
+  useEffect(() => {
+    if (activeSubject) ensureKnowledgePoints(activeSubject);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSubject]);
+
+  useEffect(() => {
+    if (!analyzingFile) return;
+    const subj = getScanFileSubject(analyzingFile);
+    if (subj) ensureKnowledgePoints(subj);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [analyzingFile, scanData]);
+
+  useEffect(() => {
+    if (!detail) return;
+    const subj = detail.subject || activeSubject;
+    if (subj) ensureKnowledgePoints(subj);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail?.file_path]);
+
+  useEffect(() => {
+    if (tab !== 'config') return;
+    ensureKnowledgePoints(tagMgrSubject, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, tagMgrSubject]);
+
   // --- 切换学生：重置所有按学生隔离的 state 并重新加载 ---
   function switchStudent(id) {
     if (id === currentStudentId) return;
@@ -3715,6 +4220,10 @@ export default function App() {
     setTotalIndexedCount(0);
     setLibLoaded(false);
     setSubjects([]);
+    setKpCache({});
+    setTagMgrSelected([]);
+    setTagMgrMsg('');
+    setTagMgrConfirmOpen(false);
     setFocusItems([]);
     setFocusCount(0);
     setFocusLoaded(false);
@@ -4227,10 +4736,23 @@ export default function App() {
     setAnalyzing(false);
   }
 
-  function addTag() {
-    const t = tagInput.trim();
+  function deduplicateTags(list) {
+    const out = [];
+    const seen = new Set();
+    for (const item of list || []) {
+      const cleaned = typeof item === 'string' ? item.trim() : '';
+      const key = canonicalTagKey(cleaned);
+      if (!cleaned || !key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(cleaned);
+    }
+    return out;
+  }
+
+  function addTagValue(rawTag) {
+    const t = (rawTag != null ? String(rawTag) : tagInput).trim();
     if (!t || !draft) return;
-    if (!draft.tags.includes(t)) setDraft({ ...draft, tags: [...draft.tags, t] });
+    setDraft({ ...draft, tags: deduplicateTags([...draft.tags, t]) });
     setTagInput('');
   }
 
@@ -4241,7 +4763,7 @@ export default function App() {
 
   function editTag(oldTag, newTag) {
     if (!draft) return;
-    const newTags = draft.tags.map((t) => (t === oldTag ? newTag : t));
+    const newTags = deduplicateTags(draft.tags.map((t) => (t === oldTag ? newTag : t)));
     setDraft({ ...draft, tags: newTags });
   }
 
@@ -4257,14 +4779,17 @@ export default function App() {
       // 记住当前分析的图片所属学科，以便后续跳转
       const data = await API.scan();
       // 从新扫描结果中推断当前图片的学科
+      let savedSubj = '';
       if (data.by_subject) {
         for (const [subj, group] of Object.entries(data.by_subject)) {
           if ((group.indexed || []).some((img) => img.file_path === analyzingFile)) {
             pendingSubjectRef.current = subj;
+            savedSubj = subj;
             break;
           }
         }
       }
+      if (savedSubj) ensureKnowledgePoints(savedSubj, true);
       setScanData(data);
       setLibLoaded(false);
       setTimeout(() => {
@@ -4287,12 +4812,66 @@ export default function App() {
     return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
   }, [allIndexed]);
 
-  const filtered = useMemo(() => {
-    return allIndexed.filter((p) => {
-      if (selectedTags.length && !selectedTags.every((t) => (p.tags || []).includes(t))) return false;
-      return true;
+  const tagCountMap = useMemo(() => new Map(allTags), [allTags]);
+  const hasTagQuery = tagQuery.trim().length > 0;
+
+  const matchedTags = useMemo(() => filterAndSortTags(allTags, tagQuery), [allTags, tagQuery]);
+
+  const matchedTagMap = useMemo(() => new Map(matchedTags.map((m) => [m.tag, m])), [matchedTags]);
+  const selectedTagSet = useMemo(() => new Set(selectedTags), [selectedTags]);
+
+  const pinnedSelectedItems = useMemo(() => {
+    return selectedTags
+      .map((tag) => {
+        const matched = matchedTagMap.get(tag);
+        return {
+          tag,
+          count: tagCountMap.get(tag) ?? 0,
+          ranges: matched ? matched.ranges : [],
+          isMatched: Boolean(matched),
+        };
+      })
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh-CN'));
+  }, [selectedTags, matchedTagMap, tagCountMap]);
+
+  const unselectedMatchedItems = useMemo(
+    () => matchedTags.filter((m) => !selectedTagSet.has(m.tag)),
+    [matchedTags, selectedTagSet]
+  );
+
+  const keyboardNavItems = useMemo(() => {
+    if (!hasTagQuery) return [];
+    return [...pinnedSelectedItems.filter((item) => item.isMatched), ...unselectedMatchedItems];
+  }, [hasTagQuery, pinnedSelectedItems, unselectedMatchedItems]);
+
+  const isAllMatchedSelected = useMemo(() => {
+    if (!hasTagQuery || matchedTags.length === 0) return false;
+    return (
+      selectedTags.length === matchedTags.length &&
+      matchedTags.every((m) => selectedTagSet.has(m.tag))
+    );
+  }, [hasTagQuery, matchedTags, selectedTags, selectedTagSet]);
+
+  useEffect(() => {
+    setTagActiveIdx(0);
+  }, [tagQuery]);
+
+  useEffect(() => {
+    setTagActiveIdx((prev) => {
+      if (keyboardNavItems.length === 0) return 0;
+      return prev >= keyboardNavItems.length ? keyboardNavItems.length - 1 : prev;
     });
-  }, [allIndexed, selectedTags]);
+  }, [keyboardNavItems.length]);
+
+  const filtered = useMemo(() => {
+    if (selectedTags.length === 0) return allIndexed;
+    return allIndexed.filter((p) => {
+      const tags = p.tags || [];
+      return tagMatchMode === 'or'
+        ? selectedTags.some((t) => tags.includes(t))
+        : selectedTags.every((t) => tags.includes(t));
+    });
+  }, [allIndexed, selectedTags, tagMatchMode]);
 
   // --- Date view grouping ---
   const groupedFiltered = useMemo(() => {
@@ -4400,6 +4979,9 @@ export default function App() {
   function switchSubject(subj) {
     setActiveSubject(subj);
     setSelectedTags([]);
+    setTagQuery('');
+    setTagMatchMode('and');
+    setTagActiveIdx(0);
   }
 
   function getSubjectLabel() {
@@ -4407,17 +4989,102 @@ export default function App() {
   }
 
   function toggleTag(t) {
-    setSelectedTags((prev) => (prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t]));
+    setSelectedTags((prev) => {
+      const next = prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t];
+      if (next.length === 0) setTagMatchMode('and');
+      return next;
+    });
+  }
+
+  function clearSelectedTags() {
+    setSelectedTags([]);
+    setTagMatchMode('and');
+  }
+
+  function selectAllMatchedTags() {
+    if (isAllMatchedSelected) {
+      setSelectedTags([]);
+      setTagMatchMode('and');
+      return;
+    }
+    if (matchedTags.length === 0) return;
+    setSelectedTags(matchedTags.map((m) => m.tag));
+    setTagMatchMode(matchedTags.length >= 2 ? 'or' : 'and');
   }
 
   function clearAllFilters() {
     setQuery('');
     setSelectedTags([]);
+    setTagQuery('');
+    setTagMatchMode('and');
+    setTagActiveIdx(0);
     setDateFilterEnabled(false);
     setStartDate('');
     setEndDate('');
     setMasteryFilter('');
     // dateViewType 是展示偏好，不清除
+  }
+
+  function handleTagSearchKeyDown(e) {
+    if (e.nativeEvent?.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') {
+      if (tagQuery) {
+        e.preventDefault();
+        e.stopPropagation();
+        setTagQuery('');
+      } else {
+        e.currentTarget.blur();
+      }
+      return;
+    }
+    const len = keyboardNavItems.length;
+    if (len === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const nextIdx = (tagActiveIdx + 1) % len;
+      setTagActiveIdx(nextIdx);
+      const target = keyboardNavItems[nextIdx];
+      if (target) tagItemRefs.current.get(target.tag)?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const prevIdx = (tagActiveIdx - 1 + len) % len;
+      setTagActiveIdx(prevIdx);
+      const target = keyboardNavItems[prevIdx];
+      if (target) tagItemRefs.current.get(target.tag)?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter' && hasTagQuery) {
+      e.preventDefault();
+      const target = keyboardNavItems[Math.min(tagActiveIdx, len - 1)];
+      if (target) toggleTag(target.tag);
+    }
+  }
+
+  function renderHighlightedTag(text, ranges) {
+    if (!ranges || ranges.length === 0) return text;
+    return splitHighlightSegments(text, ranges).map((seg, idx) =>
+      seg.highlight ? <mark key={idx} className="tag-hl">{seg.text}</mark> : seg.text
+    );
+  }
+
+  function renderSidebarTagButton(item, isSelected) {
+    const focused = hasTagQuery && keyboardNavItems[tagActiveIdx]?.tag === item.tag;
+    return (
+      <button
+        key={item.tag}
+        type="button"
+        ref={(el) => {
+          if (el) tagItemRefs.current.set(item.tag, el);
+          else tagItemRefs.current.delete(item.tag);
+        }}
+        className={'sidebar-tag' + (isSelected ? ' active' : '') + (focused ? ' kb-focus' : '')}
+        onClick={() => toggleTag(item.tag)}
+        title={`${item.tag}（${item.count} 题）`}
+      >
+        <span className="sidebar-tag-name">
+          {renderHighlightedTag(item.tag, item.ranges)}
+        </span>
+        <span className="sidebar-tag-count">{item.count}</span>
+      </button>
+    );
   }
 
   function switchToFocus() {
@@ -4650,7 +5317,7 @@ export default function App() {
         String(now.getHours()).padStart(2, '0') + ':' +
         String(now.getMinutes()).padStart(2, '0') + ':' +
         String(now.getSeconds()).padStart(2, '0');
-      await API.updateImage(
+      const saveRes = await API.updateImage(
         detail.file_path,
         title,
         detail.summary,
@@ -4664,10 +5331,12 @@ export default function App() {
         detailDifficulty,
         detailSourceRef.current,
       );
+      const savedTags = Array.isArray(saveRes?.tags) ? saveRes.tags : (detail.tags || []);
       const updated = {
         ...detail,
         title,
         content,
+        tags: savedTags,
         notes,
         mastery: detailMastery,
         difficulty: detailDifficulty,
@@ -4680,6 +5349,7 @@ export default function App() {
         is_focus_overdue: false,
       };
       setDetail(updated);
+      ensureKnowledgePoints(detail.subject || activeSubject, true);
       setAllIndexed((prev) => prev.map((p) => (p.file_path === detail.file_path ? updated : p)));
       setFocusItems((prev) => prev.map((p) => (p.file_path === detail.file_path ? { ...p, ...updated } : p)));
       setTimelineDays((prev) => prev.map((day) => ({
@@ -4998,10 +5668,10 @@ export default function App() {
     applyDetailDraft({ practice_count: newCount, last_practiced_at: local });
   }
 
-  function addDetailTag() {
-    const t = detailTagInput.trim();
+  function addDetailTagValue(rawTag) {
+    const t = (rawTag != null ? String(rawTag) : detailTagInput).trim();
     if (!t || !detail) return;
-    if (!(detail.tags || []).includes(t)) updateDetailTags([...(detail.tags || []), t]);
+    updateDetailTags(deduplicateTags([...(detail.tags || []), t]));
     setDetailTagInput('');
   }
 
@@ -5012,8 +5682,32 @@ export default function App() {
 
   function editDetailTag(oldTag, newTag) {
     if (!detail) return;
-    const newTags = (detail.tags || []).map((t) => (t === oldTag ? newTag : t));
+    const newTags = deduplicateTags((detail.tags || []).map((t) => (t === oldTag ? newTag : t)));
     updateDetailTags(newTags);
+  }
+
+  async function executeTagMerge() {
+    const target = tagMgrTarget.trim();
+    if (!tagMgrSelected.length || !target || tagMgrBusy) return;
+    setTagMgrBusy(true);
+    setTagMgrMsg('');
+    try {
+      const res = await API.mergeTags(tagMgrSubject, tagMgrSelected, target);
+      const mergedTarget = res.target_tag || target;
+      if (tagMgrSubject === activeSubject) {
+        setSelectedTags((prev) => prev.filter((t) => !tagMgrSelected.includes(t)));
+      }
+      setLibLoaded(false);
+      setTagMgrSelected([]);
+      setTagMgrTarget('');
+      setTagMgrConfirmOpen(false);
+      await ensureKnowledgePoints(tagMgrSubject, true);
+      setTagMgrMsg(`已合并为「${mergedTarget}」，更新 ${res.updated_count ?? 0} 道题`);
+    } catch (e) {
+      setTagMgrMsg(`合并失败：${e.message || '未知错误'}`);
+    } finally {
+      setTagMgrBusy(false);
+    }
   }
 
   // --- Render ---
@@ -5310,6 +6004,193 @@ export default function App() {
                 <div style={{ fontSize: 13, color: 'var(--ink-soft)', marginTop: 8 }}>暂无统计数据</div>
               )}
             </div>
+
+            {/* ============ 知识点标签管理（防重复 / 一键合并） ============ */}
+            {(() => {
+              const mgrKp = kpCache[tagMgrSubject] || { standard: [], existing: [] };
+              const allExisting = mgrKp.existing || [];
+              const nonStdCount = allExisting.filter((item) => !item.is_standard).length;
+              const baseList = tagMgrFilter === 'non_standard'
+                ? allExisting.filter((item) => !item.is_standard)
+                : allExisting;
+              const itemByName = new Map(baseList.map((item) => [item.name, item]));
+              const filteredPairs = filterAndSortTags(
+                baseList.map((item) => [item.name, item.count]),
+                tagMgrSearch
+              );
+              const mgrSubjects = Array.from(
+                new Set(['数学', '物理', '化学', '英语', '语文', ...(subjects || []).map((s) => s.name)])
+              );
+
+              return (
+                <div className="config-box" style={{ marginTop: 20 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                    <h2 className="config-title" style={{ margin: 0 }}>知识点标签管理</h2>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {mgrSubjects.map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          className={'filter-pill' + (tagMgrSubject === s ? ' active' : '')}
+                          onClick={() => {
+                            setTagMgrSubject(s);
+                            setTagMgrSelected([]);
+                            setTagMgrTarget('');
+                            setTagMgrMsg('');
+                            setTagMgrConfirmOpen(false);
+                          }}
+                        >
+                          {s}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <p className="config-hint">
+                    统一查看当前学科下已入库的知识点标签；保存错题时后端会自动按标准考点与已有写法归一化。如发现零星非标准或重复标签，可勾选后一键合并到目标考点（同题自动去重）。
+                  </p>
+
+                  <div className="tag-mgr-controls">
+                    <div className="scope-toggle">
+                      <button
+                        type="button"
+                        className={'scope-btn' + (tagMgrFilter === 'non_standard' ? ' active' : '')}
+                        onClick={() => setTagMgrFilter('non_standard')}
+                      >
+                        仅看非标准 ({nonStdCount})
+                      </button>
+                      <button
+                        type="button"
+                        className={'scope-btn' + (tagMgrFilter === 'all' ? ' active' : '')}
+                        onClick={() => setTagMgrFilter('all')}
+                      >
+                        全部标签 ({allExisting.length})
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      className="tag-mgr-search"
+                      placeholder="搜索当前学科标签 / 拼音…"
+                      value={tagMgrSearch}
+                      onChange={(e) => setTagMgrSearch(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="tag-mgr-list">
+                    {filteredPairs.length === 0 ? (
+                      <div className="tag-sidebar-empty" style={{ padding: '14px 6px' }}>
+                        {tagMgrFilter === 'non_standard' && nonStdCount === 0
+                          ? `「${tagMgrSubject}」当前已全部为标准考点 🎉`
+                          : '没有匹配的标签'}
+                      </div>
+                    ) : (
+                      filteredPairs.map((m) => {
+                        const info = itemByName.get(m.tag);
+                        const checked = tagMgrSelected.includes(m.tag);
+                        return (
+                          <label
+                            key={m.tag}
+                            className={'tag-mgr-row' + (checked ? ' checked' : '')}
+                            title={m.tag}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                setTagMgrConfirmOpen(false);
+                                setTagMgrSelected((prev) =>
+                                  prev.includes(m.tag)
+                                    ? prev.filter((x) => x !== m.tag)
+                                    : [...prev, m.tag]
+                                );
+                              }}
+                            />
+                            <span className="tag-mgr-name">{m.tag}</span>
+                            <span className={'tag-ac-badge ' + (info?.is_standard ? 'std' : 'custom')}>
+                              {info?.is_standard ? '标准' : '自定义'}
+                            </span>
+                            <span className="tag-mgr-count">{m.count} 题</span>
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <div className="tag-mgr-merge-bar">
+                    <TagAutocompleteInput
+                      value={tagMgrTarget}
+                      onChange={(v) => {
+                        setTagMgrTarget(v);
+                        setTagMgrConfirmOpen(false);
+                      }}
+                      onSelect={(t) => {
+                        setTagMgrTarget(t);
+                        setTagMgrConfirmOpen(false);
+                      }}
+                      standardPoints={mgrKp.standard}
+                      existingTags={mgrKp.existing}
+                      excludeTags={tagMgrSelected}
+                      placeholder="选择目标标准考点（支持拼音）或输入统一名称…"
+                      allowCreate={true}
+                      showAddButton={false}
+                      style={{ flex: '1 1 280px' }}
+                    />
+                    <button
+                      type="button"
+                      className="save-btn"
+                      style={{ marginTop: 0 }}
+                      disabled={tagMgrBusy || tagMgrSelected.length === 0 || !tagMgrTarget.trim()}
+                      onClick={() => setTagMgrConfirmOpen(true)}
+                    >
+                      合并所选 ({tagMgrSelected.length})
+                    </button>
+                    {tagMgrSelected.length > 0 && (
+                      <button
+                        type="button"
+                        className="tag-sidebar-clear"
+                        onClick={() => {
+                          setTagMgrSelected([]);
+                          setTagMgrConfirmOpen(false);
+                        }}
+                      >
+                        清空选择
+                      </button>
+                    )}
+                  </div>
+
+                  {tagMgrConfirmOpen && (
+                    <div className="tag-mgr-confirm">
+                      <span>
+                        确认将所选 <strong>{tagMgrSelected.length}</strong> 个标签（{tagMgrSelected.slice(0, 3).join('、')}{tagMgrSelected.length > 3 ? ' 等' : ''}）
+                        合并为 <strong>「{tagMgrTarget.trim()}」</strong>？
+                      </span>
+                      <button
+                        type="button"
+                        className="save-btn"
+                        style={{ marginTop: 0, padding: '4px 12px', fontSize: 12 }}
+                        disabled={tagMgrBusy}
+                        onClick={executeTagMerge}
+                      >
+                        {tagMgrBusy ? '合并中…' : '确认合并'}
+                      </button>
+                      <button
+                        type="button"
+                        className="tag-sidebar-clear"
+                        disabled={tagMgrBusy}
+                        onClick={() => setTagMgrConfirmOpen(false)}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  )}
+
+                  {tagMgrMsg && (
+                    <div className={'save-msg' + (tagMgrMsg.includes('失败') ? ' error' : '')}>
+                      {tagMgrMsg}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
 
@@ -5401,12 +6282,21 @@ export default function App() {
                             <span style={{ fontSize: 12.5, color: 'var(--ink-soft)' }}>还没有标签</span>
                           )}
                         </div>
-                        <div className="tag-add-row">
-                          <input type="text" placeholder="添加知识点，回车确认" value={tagInput}
-                            onChange={(e) => setTagInput(e.target.value)}
-                            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addTag(); } }} />
-                          <button onClick={addTag}><Plus size={14} /></button>
-                        </div>
+                        {(() => {
+                          const scanSubj = getScanFileSubject(analyzingFile) || activeSubject;
+                          const scanKp = kpCache[scanSubj] || { standard: [], existing: [] };
+                          return (
+                            <TagAutocompleteInput
+                              value={tagInput}
+                              onChange={setTagInput}
+                              onSelect={addTagValue}
+                              standardPoints={scanKp.standard}
+                              existingTags={scanKp.existing}
+                              excludeTags={draft.tags}
+                              placeholder="搜索标准考点 / 拼音，或输入新标签…"
+                            />
+                          );
+                        })()}
                       </div>
                       <button className="save-btn" onClick={saveIndex} disabled={saving}>
                         {saving ? '保存中…' : '保存索引'}
@@ -5544,25 +6434,110 @@ export default function App() {
                     {/* 左侧知识点侧栏 */}
                     <div className="tag-sidebar">
                       <div className="tag-sidebar-header">
-                        <span className="tag-sidebar-title">知识点</span>
+                        <span className="tag-sidebar-title">
+                          知识点
+                          {selectedTags.length > 0 && (
+                            <span className="tag-sidebar-sel-count">({selectedTags.length})</span>
+                          )}
+                        </span>
                         {selectedTags.length > 0 && (
-                          <button className="tag-sidebar-clear" onClick={() => setSelectedTags([])}>
+                          <button type="button" className="tag-sidebar-clear" onClick={clearSelectedTags}>
                             清除 ×
                           </button>
                         )}
                       </div>
-                      <div className="tag-sidebar-list">
-                        {allTags.length > 0 ? (
-                          allTags.map(([t, count]) => (
-                            <button key={t}
-                              className={'sidebar-tag' + (selectedTags.includes(t) ? ' active' : '')}
-                              onClick={() => toggleTag(t)}>
-                              <span className="sidebar-tag-name">{t}</span>
-                              <span className="sidebar-tag-count">{count}</span>
+                      {selectedTags.length >= 2 && (
+                        <div className="tag-mode-bar">
+                          <span className="tag-mode-label">筛选关系</span>
+                          <div className="tag-mode-group" role="group" aria-label="知识点筛选关系">
+                            <button
+                              type="button"
+                              className={'tag-mode-btn' + (tagMatchMode === 'and' ? ' active' : '')}
+                              onClick={() => setTagMatchMode('and')}
+                              title="同时包含全部已选知识点（AND）"
+                            >
+                              同时包含
                             </button>
-                          ))
-                        ) : (
+                            <button
+                              type="button"
+                              className={'tag-mode-btn' + (tagMatchMode === 'or' ? ' active' : '')}
+                              onClick={() => setTagMatchMode('or')}
+                              title="包含任意一个已选知识点（OR）"
+                            >
+                              包含任一
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      <div className="tag-sidebar-search">
+                        <Search size={13} className="tag-sidebar-search-icon" />
+                        <input
+                          ref={tagSearchInputRef}
+                          type="text"
+                          placeholder="搜索知识点 / 拼音…"
+                          value={tagQuery}
+                          onChange={(e) => setTagQuery(e.target.value)}
+                          onKeyDown={handleTagSearchKeyDown}
+                          aria-label="搜索知识点"
+                        />
+                        {tagQuery && (
+                          <button
+                            type="button"
+                            className="tag-sidebar-search-clear"
+                            onClick={() => {
+                              setTagQuery('');
+                              tagSearchInputRef.current?.focus();
+                            }}
+                            title="清空搜索"
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                      </div>
+                      {hasTagQuery && (
+                        <div className="tag-sidebar-match-bar">
+                          <span className="tag-sidebar-match-info">
+                            匹配 {matchedTags.length} / {allTags.length}
+                          </span>
+                          {matchedTags.length > 0 && (
+                            <button
+                              type="button"
+                              className={'tag-sidebar-select-all' + (isAllMatchedSelected ? ' active' : '')}
+                              onClick={selectAllMatchedTags}
+                              title={isAllMatchedSelected ? '取消选中全部匹配知识点' : '用全部匹配知识点替换当前已选（多项自动设为包含任一）'}
+                            >
+                              {isAllMatchedSelected ? '取消全选' : '全选匹配'}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      <div className="tag-sidebar-list">
+                        {allTags.length === 0 && selectedTags.length === 0 ? (
                           <div className="tag-sidebar-empty">暂无知识点标签</div>
+                        ) : (
+                          <>
+                            {pinnedSelectedItems.map((item) => renderSidebarTagButton(item, true))}
+                            {pinnedSelectedItems.length > 0 &&
+                              (unselectedMatchedItems.length > 0 || (hasTagQuery && matchedTags.length === 0)) && (
+                                <div className="tag-sidebar-divider" aria-hidden="true" />
+                              )}
+                            {unselectedMatchedItems.map((item) => renderSidebarTagButton(item, false))}
+                            {hasTagQuery && matchedTags.length === 0 && (
+                              <div className="tag-sidebar-empty">
+                                <span>未找到匹配「{tagQuery.trim()}」的知识点</span>
+                                <button
+                                  type="button"
+                                  className="tag-sidebar-reset-search"
+                                  onClick={() => {
+                                    setTagQuery('');
+                                    tagSearchInputRef.current?.focus();
+                                  }}
+                                >
+                                  清空搜索
+                                </button>
+                              </div>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>
@@ -5605,7 +6580,7 @@ export default function App() {
                           <option value="day">📅 按日</option>
                           <option value="month">📅 按月</option>
                         </select>
-                        {(query || selectedTags.length > 0 || dateFilterEnabled || masteryFilter) && (
+                        {(query || selectedTags.length > 0 || tagQuery || dateFilterEnabled || masteryFilter) && (
                           <button className="clear-filter-btn" onClick={clearAllFilters}>清空筛选</button>
                         )}
                         {dateFilterEnabled && startDate && endDate && startDate > endDate && (
@@ -5814,12 +6789,22 @@ export default function App() {
                         <span style={{ fontSize: 12.5, color: 'var(--ink-soft)' }}>还没有标签</span>
                       )}
                     </div>
-                    <div className="tag-add-row" style={{ marginBottom: 18 }}>
-                      <input type="text" placeholder="添加知识点，回车确认" value={detailTagInput}
-                        onChange={(e) => setDetailTagInput(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addDetailTag(); } }} />
-                      <button onClick={addDetailTag}><Plus size={14} /></button>
-                    </div>
+                    {(() => {
+                      const detailSubj = detail.subject || activeSubject;
+                      const detailKp = kpCache[detailSubj] || { standard: [], existing: [] };
+                      return (
+                        <TagAutocompleteInput
+                          value={detailTagInput}
+                          onChange={setDetailTagInput}
+                          onSelect={addDetailTagValue}
+                          standardPoints={detailKp.standard}
+                          existingTags={detailKp.existing}
+                          excludeTags={detail.tags || []}
+                          placeholder="搜索标准考点 / 拼音，或输入新标签…"
+                          style={{ marginBottom: 18 }}
+                        />
+                      );
+                    })()}
                   </div>
                 </div>
                 <div className="detail-content">

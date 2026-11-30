@@ -31,8 +31,10 @@ import httpx
 import db
 from log import logger
 from llm import (
+    DEFAULT_SUBJECT_CONFIG,
     MAX_BLACKLIST_ITEM_CHARS,
     MAX_BLACKLIST_ITEMS,
+    SUBJECT_CONFIG,
     AiConfig,
     analyze_image,
     generate_encouragements,
@@ -40,6 +42,7 @@ from llm import (
 )
 import similar
 from path_resolver import is_path_within_directory, resolve_image_path
+from tag_normalizer import normalize_tags_for_save
 
 
 def _generate_solution_filename(original_path: str, index: int, ext: str) -> str:
@@ -646,6 +649,23 @@ def get_image_file(path: str = Query(..., description="图片文件的绝对路�
 # --- Index / Update / Delete ---
 
 
+def _normalize_subject_tags(tags: list[str] | None, subject: str) -> list[str]:
+    """按学科标准考点与已有自定义标签规范化 tags，防止空格/全半角/历史改名导致重复。"""
+    cfg = SUBJECT_CONFIG.get(subject, DEFAULT_SUBJECT_CONFIG)
+    standard_points = cfg.get("knowledge_points") or []
+    existing_tags = (
+        [item["name"] for item in db.get_subject_tag_stats(subject)]
+        if subject
+        else []
+    )
+    return normalize_tags_for_save(
+        tags,
+        standard_points,
+        subject=subject,
+        existing_tags=existing_tags,
+    )
+
+
 @app.post("/api/images/index")
 def index_image(data: dict):
     file_path = data.get("file_path", "")
@@ -673,6 +693,7 @@ def index_image(data: dict):
         raise HTTPException(status_code=400, detail="file_path 不能为空")
 
     subject = _infer_subject(file_path)
+    tags = _normalize_subject_tags(tags, subject)
     db.mark_indexed(
         file_path,
         title,
@@ -688,7 +709,7 @@ def index_image(data: dict):
         difficulty,
     )
     # 扫描加入错题库时不写时间线，仅编辑保存时才记录
-    return {"status": "ok"}
+    return {"status": "ok", "tags": tags}
 
 
 @app.put("/api/images/update")
@@ -710,6 +731,12 @@ def update_image(data: dict):
     if isinstance(solution, dict):
         solution = json.dumps(solution, ensure_ascii=False)
 
+    raw_tags = data.get("tags")
+    norm_tags = None
+    if raw_tags is not None:
+        subject = db.get_image_subject(file_path) or _infer_subject(file_path)
+        norm_tags = _normalize_subject_tags(raw_tags, subject)
+
     # 编辑保存即视为一次练习，记录时间线。
     # source 可选值：'library'（错题库）、'focus'（重点练）、'timeline'（时间线）、
     # 'similar'（找相似题结果）。用排除法而非白名单：新增入口（如 similar）
@@ -722,7 +749,7 @@ def update_image(data: dict):
         title=data.get("title"),
         summary=data.get("summary"),
         content=data.get("content"),
-        tags=data.get("tags"),
+        tags=norm_tags,
         notes=data.get("notes"),
         mastery=data.get("mastery"),
         practice_count=data.get("practice_count"),
@@ -730,6 +757,8 @@ def update_image(data: dict):
         solution=solution,
         difficulty=difficulty,
     )
+    if norm_tags is not None:
+        return {"status": "ok", "tags": norm_tags}
     return {"status": "ok"}
 
 
@@ -887,6 +916,61 @@ def get_all_images(
         "filtered_count": len(items),
         "subjects": subjects,
     }
+
+
+@app.get("/api/knowledge-points")
+def get_knowledge_points(
+    subject: str = Query(..., description="学科名称"),
+):
+    """返回指定学科的标准考点列表与当前题库已有标签统计（含是否标准标记）。"""
+    subj = subject.strip()
+    if not subj:
+        raise HTTPException(status_code=400, detail="subject 不能为空")
+
+    cfg = SUBJECT_CONFIG.get(subj, DEFAULT_SUBJECT_CONFIG)
+    standard = list(cfg.get("knowledge_points") or [])
+    std_set = set(standard)
+    existing_stats = db.get_subject_tag_stats(subj)
+    for item in existing_stats:
+        item["is_standard"] = item["name"] in std_set
+
+    return {
+        "subject": subj,
+        "standard": standard,
+        "existing": existing_stats,
+    }
+
+
+@app.post("/api/tags/merge")
+def merge_tags(data: dict):
+    """将指定学科下选中的多个知识点标签原子合并为目标标签（同题自动去重）。"""
+    subj = (data.get("subject") or "").strip()
+    source_tags = data.get("source_tags")
+    raw_target = data.get("target_tag")
+
+    if not subj:
+        raise HTTPException(status_code=400, detail="subject 不能为空")
+    if not isinstance(source_tags, list) or not source_tags:
+        raise HTTPException(status_code=400, detail="source_tags 必须是非空数组")
+    if not isinstance(raw_target, str) or not raw_target.strip():
+        raise HTTPException(status_code=400, detail="target_tag 不能为空")
+
+    norm_targets = _normalize_subject_tags([raw_target], subj)
+    if not norm_targets:
+        raise HTTPException(status_code=400, detail="target_tag 无效")
+    target_tag = norm_targets[0]
+
+    cleaned_sources = [
+        t for t in source_tags if isinstance(t, str) and t and t != target_tag
+    ]
+    if not cleaned_sources:
+        return {"status": "ok", "updated_count": 0, "target_tag": target_tag}
+
+    res = db.merge_subject_tags(subj, cleaned_sources, target_tag)
+    logger.info(
+        f"[API] 标签合并完成：subject={subj}, sources={cleaned_sources} -> target={target_tag}, updated={res['updated_count']}"
+    )
+    return {"status": "ok", **res}
 
 
 # --- Timeline ---
