@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
-import { X, Plus, Search, Loader2, Sparkles, Trash2, BookOpen, AlertCircle, RefreshCw, FolderOpen, Settings, Edit3, Check, ChevronLeft, ChevronRight, ChevronDown, Target, History, ZoomIn, ZoomOut, Maximize, RotateCw, Send, Square, MessageSquare, Upload, Activity, FileText, Link2, Images } from 'lucide-react';
+import { X, Plus, Search, Loader2, Sparkles, Trash2, BookOpen, AlertCircle, RefreshCw, FolderOpen, Settings, Edit3, Check, ChevronLeft, ChevronRight, ChevronDown, Target, History, ZoomIn, ZoomOut, Maximize, Maximize2, Minimize2, RotateCcw, RotateCw, Send, Square, MessageSquare, Upload, Activity, FileText, Link2, Images } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -7,6 +7,20 @@ import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { canonicalTagKey, filterAndSortTags, splitHighlightSegments } from './src/utils/tagSearch.js';
 import { parseSummary, normalizeMathDelimiters } from './src/utils/summaryFormat.js';
+import {
+  DEFAULT_SPLIT_RATIO,
+  getDefaultDetailModalSize,
+  getMaximizedDetailModalSize,
+  clampDetailModalSize,
+  computeResizedModalSize,
+  computeSplitRatio,
+  computeProportionalMetrics,
+  shouldInlineHeaderNav,
+  computePreviewFitScale,
+  computeFloatingLeftOffset,
+  loadSavedDetailLayout,
+  saveDetailLayout,
+} from './src/utils/detailLayout.js';
 
 function formatTime(ts) {
   if (!ts) return '';
@@ -1213,26 +1227,30 @@ const CSS = `
 .mnb .modal img {
   width: 100%; border-radius: 8px; border: 1.5px solid var(--grid); margin-bottom: 14px;
 }
-/* 详情弹窗：统一顶栏 + 左右均衡独立滚动体 + 固定底栏 */
+/* 详情弹窗：统一顶栏 + 左右均衡独立滚动体 + 固定底栏（支持自由缩放与比例联动） */
 .mnb .modal.detail-modal {
   width: min(94vw, 1400px);
-  max-width: 1400px;
+  max-width: none;
   height: min(90vh, 920px);
-  max-height: 90vh;
+  max-height: none;
   padding: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  position: relative;
 }
+.mnb .modal.detail-modal.maximized { border-radius: 8px; }
+.mnb .modal.detail-modal.resizing { user-select: none; }
 .mnb .detail-header {
-  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px 16px;
+  flex-wrap: wrap;
   padding: 12px 20px;
   border-bottom: 1px solid var(--grid);
   background: var(--paper);
   flex-shrink: 0;
 }
 .mnb .detail-header-main {
-  display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0;
+  display: flex; align-items: center; gap: 10px; flex: 1 1 240px; min-width: 0;
 }
 .mnb .detail-subject-badge {
   flex-shrink: 0;
@@ -1243,12 +1261,43 @@ const CSS = `
   border-radius: 6px; padding: 2px 9px;
 }
 .mnb .detail-header-meta {
-  display: flex; align-items: center; gap: 12px; flex-shrink: 0;
+  display: flex; align-items: center; gap: 10px; flex-shrink: 0; flex-wrap: wrap;
 }
 .mnb .detail-meta-chip {
   font-size: 12px; color: var(--ink-soft);
   font-family: ui-monospace, "SF Mono", Consolas, monospace;
   white-space: nowrap;
+}
+.mnb .detail-inline-nav {
+  display: inline-flex; align-items: center; gap: 4px;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid var(--grid);
+  border-radius: 999px;
+  padding: 2px 6px;
+}
+.mnb .detail-inline-nav-btn {
+  width: 22px; height: 22px; border-radius: 50%;
+  border: none; background: transparent; color: var(--ink);
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; padding: 0; transition: background .12s, color .12s;
+}
+.mnb .detail-inline-nav-btn:hover:not(:disabled) {
+  background: rgba(76, 154, 142, 0.16); color: var(--accent-2-ink);
+}
+.mnb .detail-inline-nav-btn:disabled {
+  opacity: 0.3; cursor: not-allowed;
+}
+.mnb .detail-header-tool-btn {
+  width: 28px; height: 28px; border-radius: 50%;
+  border: 1px solid var(--grid); background: var(--card);
+  color: var(--ink-soft);
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; padding: 0; flex-shrink: 0;
+  transition: border-color .12s, color .12s, background .12s;
+}
+.mnb .detail-header-tool-btn:hover {
+  border-color: var(--accent-2); color: var(--accent-2-ink);
+  background: rgba(76, 154, 142, 0.09);
 }
 .mnb .modal.detail-modal .detail-header-close {
   position: static; flex-shrink: 0;
@@ -1260,10 +1309,29 @@ const CSS = `
 }
 .mnb .detail-layout {
   display: grid;
-  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
-  gap: 18px;
+  grid-template-columns: minmax(0, var(--detail-left-fr, 46fr)) 14px minmax(0, var(--detail-right-fr, 54fr));
+  gap: 0;
   height: 100%;
   align-items: stretch;
+}
+.mnb .detail-splitter {
+  width: 14px;
+  cursor: col-resize;
+  display: flex; align-items: center; justify-content: center;
+  user-select: none; touch-action: none;
+  position: relative;
+}
+.mnb .detail-splitter::after {
+  content: '';
+  width: 3px; height: 48px; border-radius: 999px;
+  background: var(--accent-2);
+  opacity: 0;
+  transition: opacity .15s, height .15s;
+}
+.mnb .detail-splitter:hover::after,
+.mnb .detail-splitter.dragging::after {
+  opacity: 0.88;
+  height: 72px;
 }
 .mnb .detail-visual,
 .mnb .detail-content {
@@ -1289,6 +1357,15 @@ const CSS = `
   width: 100%; max-height: 44vh;
   object-fit: contain; display: block;
   margin-bottom: 0; border: none; border-radius: 6px;
+}
+.mnb .modal.detail-modal .detail-img-card {
+  flex: 1 1 auto;
+  min-height: var(--detail-img-min-h, 240px);
+}
+.mnb .modal.detail-modal .detail-img-card img {
+  width: 100%; height: auto;
+  max-height: var(--detail-img-max-h, 449px);
+  object-fit: contain;
 }
 .mnb .detail-img-zoom-hint {
   position: absolute; right: 10px; bottom: 10px;
@@ -1359,6 +1436,9 @@ const CSS = `
   background: var(--paper); border: 1.5px solid var(--grid); border-radius: 8px;
   font-size: 13.5px; line-height: 1.65;
 }
+.mnb .modal.detail-modal .detail-solution-card textarea {
+  min-height: var(--detail-solution-min-h, 130px);
+}
 .mnb .detail-solution-card textarea:focus { border-color: var(--accent-2); }
 .mnb .detail-collapsible-card {
   background: rgba(255, 255, 255, 0.65);
@@ -1386,7 +1466,7 @@ const CSS = `
 }
 .mnb .detail-ocr-preview {
   font-size: 13.5px; line-height: 1.75; color: var(--ink);
-  max-height: 280px; overflow-y: auto; padding-right: 4px;
+  max-height: var(--detail-ocr-max-h, 280px); overflow-y: auto; padding-right: 4px;
 }
 .mnb .detail-ocr-preview hr {
   border: none; border-top: 1px dashed var(--grid); margin: 8px 0;
@@ -1427,13 +1507,54 @@ const CSS = `
 .mnb .save-btn.primary-save:hover:not(:disabled) {
   background: var(--accent-2-deep);
 }
+/* 弹窗 8 方向自由缩放热区与实时尺寸 HUD */
+.mnb .detail-resize-handle {
+  position: absolute; z-index: 25; touch-action: none;
+}
+.mnb .detail-resize-handle.n { top: 0; left: 12px; right: 12px; height: 6px; cursor: ns-resize; }
+.mnb .detail-resize-handle.s { bottom: 0; left: 12px; right: 12px; height: 6px; cursor: ns-resize; }
+.mnb .detail-resize-handle.e { right: 0; top: 12px; bottom: 12px; width: 6px; cursor: ew-resize; }
+.mnb .detail-resize-handle.w { left: 0; top: 12px; bottom: 12px; width: 6px; cursor: ew-resize; }
+.mnb .detail-resize-handle.ne { top: 0; right: 0; width: 14px; height: 14px; cursor: nesw-resize; }
+.mnb .detail-resize-handle.nw { top: 0; left: 0; width: 14px; height: 14px; cursor: nwse-resize; }
+.mnb .detail-resize-handle.se { bottom: 0; right: 0; width: 14px; height: 14px; cursor: nwse-resize; }
+.mnb .detail-resize-handle.sw { bottom: 0; left: 0; width: 14px; height: 14px; cursor: nesw-resize; }
+.mnb .detail-resize-handle.se::after {
+  content: '';
+  position: absolute; right: 4px; bottom: 4px;
+  width: 8px; height: 8px;
+  background: linear-gradient(135deg,
+    transparent 0 42%, rgba(37, 54, 84, 0.35) 42% 54%,
+    transparent 54% 72%, rgba(37, 54, 84, 0.35) 72% 84%, transparent 84%);
+  opacity: 0.7; transition: opacity .15s;
+}
+.mnb .detail-resize-handle.se:hover::after { opacity: 1; }
+.mnb .detail-size-hud {
+  position: absolute; right: 16px; bottom: 14px; z-index: 30;
+  pointer-events: none;
+  background: rgba(37, 54, 84, 0.86); color: #fff;
+  font-size: 11.5px; font-weight: 600;
+  font-family: ui-monospace, "SF Mono", Consolas, monospace;
+  padding: 3px 9px; border-radius: 999px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+}
 @media (max-width: 1099px) {
-  .mnb .modal.detail-modal { height: auto; max-height: 90vh; overflow-y: auto; }
+  .mnb .modal.detail-modal {
+    width: min(94vw, 100%) !important;
+    height: auto !important;
+    max-height: 90vh;
+    overflow-y: auto;
+  }
   .mnb .analyze-overlay.analyze-workspace { height: auto; overflow: visible; }
   .mnb .detail-header { flex-wrap: wrap; padding: 12px 16px; }
   .mnb .detail-header-meta { width: 100%; justify-content: space-between; }
   .mnb .detail-body { overflow: visible; padding: 14px 16px; }
-  .mnb .detail-layout { display: flex; flex-direction: column; height: auto; }
+  .mnb .detail-layout { display: flex; flex-direction: column; gap: 14px; height: auto; }
+  .mnb .detail-splitter,
+  .mnb .detail-resize-handle,
+  .mnb .detail-size-hud,
+  .mnb .detail-header-tool-btn { display: none; }
+  .mnb .modal.detail-modal .detail-img-card { flex: 0 0 auto; min-height: 0; }
   .mnb .detail-visual,
   .mnb .detail-content { height: auto; overflow: visible; padding-right: 0; }
   .mnb .detail-footer { padding: 10px 16px; }
@@ -1453,6 +1574,9 @@ const CSS = `
   background: transparent; outline: none;
   min-height: 35.5px;
   color: var(--ink);
+}
+.mnb .detail-header-main h2.detail-title {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .mnb .detail-header-main input.detail-title { border-bottom-color: var(--grid); }
 .mnb .detail-header-main input.detail-title:focus { border-bottom-color: var(--margin); }
@@ -1632,6 +1756,15 @@ const CSS = `
   position: fixed; inset: 0; background: rgba(0,0,0,0.65);
   display: flex; align-items: center; justify-content: center;
   padding: 20px; z-index: 60;
+}
+.mnb .image-preview-overlay.floating {
+  background: transparent;
+  pointer-events: none;
+}
+.mnb .image-preview-overlay.floating .image-preview-modal {
+  pointer-events: auto;
+  border: 1.5px solid var(--ink);
+  box-shadow: 0 18px 48px rgba(37, 54, 84, 0.28), 0 4px 14px rgba(37, 54, 84, 0.14);
 }
 /* Detail nav arrows */
 .mnb .detail-nav-btn {
@@ -3170,7 +3303,16 @@ function ProblemCard({ problem, imageUrl, onClick, onImageDoubleClick, showOverd
 // 窗口随图片整体缩放：滚轮/按钮改变图片显示尺寸，预览窗口同步变大变小，
 // 超出屏幕时容器内部出现滚动条；双击切换 适应窗口/100%。
 
-function ZoomableImagePreview({ src, alt, onClose, images, index = 0, onNavigate }) {
+function ZoomableImagePreview({
+  src,
+  alt,
+  onClose,
+  images,
+  index = 0,
+  onNavigate,
+  floating = false,
+  initialAlign = 'center',
+}) {
   // 翻页支持：传入 images（src 数组）+ index + onNavigate 时，可用左右箭头/键盘切换多张图片
   const navList = Array.isArray(images) && images.length > 0 ? images : [src];
   const safeIndex = Math.min(Math.max(index, 0), navList.length - 1);
@@ -3182,6 +3324,8 @@ function ZoomableImagePreview({ src, alt, onClose, images, index = 0, onNavigate
   const scrollRef = useRef(null);
   const dialogRef = useRef(null);
   const prevFocusRef = useRef(null);
+  const floatingRef = useRef(floating);
+  floatingRef.current = floating;
   const [nat, setNat] = useState(null);   // { w, h } 自然尺寸
   const [scale, setScale] = useState(1);
   const [rotation, setRotation] = useState(0);
@@ -3193,10 +3337,12 @@ function ZoomableImagePreview({ src, alt, onClose, images, index = 0, onNavigate
   // 拖拽移动预览窗口
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const dragRef = useRef(null);
+  const userDraggedRef = useRef(false);
 
   function onDragStart(e) {
     if (e.button !== 0) return;
     e.preventDefault();
+    userDraggedRef.current = true;
     dragRef.current = {
       startX: e.clientX,
       startY: e.clientY,
@@ -3244,7 +3390,7 @@ function ZoomableImagePreview({ src, alt, onClose, images, index = 0, onNavigate
   const ZOOM_MAX = 10;
   const ZOOM_STEP = 1.25;
 
-  // 图片加载完成：计算适应屏幕的初始缩放
+  // 图片加载完成：计算适应屏幕的初始缩放，并按需靠左停靠
   function handleImgLoad(e) {
     if (natRef.current) return;
     const w = e.target.naturalWidth || 1;
@@ -3252,20 +3398,32 @@ function ZoomableImagePreview({ src, alt, onClose, images, index = 0, onNavigate
     setNat({ w, h });
     const fitScale = computeFitScale(w, h);
     setScale(fitScale);
+    if (floating && initialAlign === 'left' && window.innerWidth >= 1024 && !userDraggedRef.current) {
+      const dialogW = Math.min(window.innerWidth * 0.92, Math.round(w * fitScale)) + 24;
+      setOffset({ x: computeFloatingLeftOffset(dialogW, window.innerWidth, 16), y: 0 });
+    }
   }
 
   function computeFitScale(w, h) {
     // 使用滚动容器的 CSS 最大边界，避免容器被当前图片尺寸撑小时影响旋转后的适配计算
-    const maxW = window.innerWidth * 0.92 - 24;
-    const maxH = window.innerHeight * 0.92 - 116 - 24;
-    return Math.min(maxW / w, maxH / h, 1);
+    return computePreviewFitScale(
+      w,
+      h,
+      window.innerWidth,
+      window.innerHeight,
+      Boolean(floating && initialAlign === 'left')
+    );
   }
 
-  // 打开时记录焦点、关闭后恢复
+  // 打开时记录焦点、关闭后恢复（悬浮模式下避免用户正在右侧打字时被抢回焦点）
   useEffect(() => {
     prevFocusRef.current = document.activeElement;
     dialogRef.current?.focus?.();
-    return () => { prevFocusRef.current?.focus?.(); };
+    return () => {
+      if (!floatingRef.current || dialogRef.current?.contains(document.activeElement)) {
+        prevFocusRef.current?.focus?.();
+      }
+    };
   }, []);
 
   // Esc 关闭
@@ -3275,19 +3433,26 @@ function ZoomableImagePreview({ src, alt, onClose, images, index = 0, onNavigate
     return () => window.removeEventListener('keydown', handler);
   }, [onClose]);
 
-  // 切换图片时重置缩放/位移（layout effect 保证在新图片 load 事件之前执行）
+  // 切换图片时重置缩放/位移（若用户已手动拖动过则保留当前悬浮位置）
   useLayoutEffect(() => {
     setNat(null);
     setScale(1);
     setRotation(0);
     scaleRef.current = 1;
-    setOffset({ x: 0, y: 0 });
+    if (!userDraggedRef.current) {
+      setOffset({ x: 0, y: 0 });
+    }
   }, [currentSrc]);
 
-  // 键盘左右方向键翻页
+  // 键盘左右方向键翻页（右侧输入文本时不拦截方向键）
   useEffect(() => {
     if (!canNav) return;
     const handler = (e) => {
+      const activeEl = document.activeElement;
+      const tag = activeEl?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || activeEl?.isContentEditable) {
+        return;
+      }
       if (e.key === 'ArrowLeft' && hasPrev) { e.preventDefault(); onNavigate(safeIndex - 1); }
       if (e.key === 'ArrowRight' && hasNext) { e.preventDefault(); onNavigate(safeIndex + 1); }
     };
@@ -3390,16 +3555,21 @@ function ZoomableImagePreview({ src, alt, onClose, images, index = 0, onNavigate
   const nearFit = Math.abs(scale - fitScale) < 0.01;
 
   return (
-    <div className="image-preview-overlay" onClick={onClose}>
+    <div
+      className={'image-preview-overlay' + (floating ? ' floating' : '')}
+      onClick={floating ? undefined : onClose}
+    >
       <div className="image-preview-modal zoomable" ref={dialogRef} tabIndex={-1}
-        role="dialog" aria-modal="true" aria-label={alt || '图片预览'}
+        role="dialog" aria-modal={floating ? undefined : 'true'} aria-label={alt || '图片预览'}
         onClick={(e) => e.stopPropagation()}
         style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}>
         <button className="modal-close" onClick={onClose} title="关闭 (Esc)"><X size={16} /></button>
         <div className="zoom-preview-handle" onMouseDown={onDragStart}
           title="按住拖动移动预览窗口">
           <span className="zoom-preview-handle-title">{alt || '图片预览'}</span>
-          <span className="zoom-preview-handle-hint">按住拖动移动</span>
+          <span className="zoom-preview-handle-hint">
+            {floating ? '按住拖动 · 右侧可直接滚动' : '按住拖动移动'}
+          </span>
         </div>
         <div
           ref={scrollRef}
@@ -3454,20 +3624,49 @@ function ZoomableImagePreview({ src, alt, onClose, images, index = 0, onNavigate
             <RotateCw size={15} />
           </button>
           {canNav && (
-            <>
-              <span className="zoom-tool-sep" />
-              <span className="zoom-tool-label" style={{ minWidth: 'auto' }} title="图片序号">{safeIndex + 1} / {navList.length}</span>
-            </>
+            floating ? (
+              <>
+                <span className="zoom-tool-sep" />
+                <button
+                  type="button"
+                  className="zoom-tool-btn"
+                  onClick={() => onNavigate(safeIndex - 1)}
+                  disabled={!hasPrev}
+                  title="上一张 ←"
+                  aria-label="上一张"
+                >
+                  <ChevronLeft size={15} />
+                </button>
+                <span className="zoom-tool-label" style={{ minWidth: 'auto', cursor: 'default' }} title="图片序号">
+                  {safeIndex + 1} / {navList.length}
+                </span>
+                <button
+                  type="button"
+                  className="zoom-tool-btn"
+                  onClick={() => onNavigate(safeIndex + 1)}
+                  disabled={!hasNext}
+                  title="下一张 →"
+                  aria-label="下一张"
+                >
+                  <ChevronRight size={15} />
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="zoom-tool-sep" />
+                <span className="zoom-tool-label" style={{ minWidth: 'auto' }} title="图片序号">{safeIndex + 1} / {navList.length}</span>
+              </>
+            )
           )}
         </div>
       </div>
-      {hasPrev && (
+      {!floating && hasPrev && (
         <button className="zoom-preview-nav left" onClick={(e) => { e.stopPropagation(); onNavigate(safeIndex - 1); }}
           title="上一张 ←">
           <ChevronLeft size={22} />
         </button>
       )}
-      {hasNext && (
+      {!floating && hasNext && (
         <button className="zoom-preview-nav right" onClick={(e) => { e.stopPropagation(); onNavigate(safeIndex + 1); }}
           title="下一张 →">
           <ChevronRight size={22} />
@@ -4612,6 +4811,28 @@ export default function App() {
   const [detailMastery, setDetailMastery] = useState('');
   const [detailDifficulty, setDetailDifficulty] = useState(3);
   const [detailPracticeCount, setDetailPracticeCount] = useState(0);
+  // 错题详情弹窗自由缩放与左右分栏比例（持久化到 localStorage）
+  const [viewportSize, setViewportSize] = useState(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1440,
+    h: typeof window !== 'undefined' ? window.innerHeight : 900,
+  }));
+  const [detailModalSize, setDetailModalSize] = useState(() => {
+    const saved = typeof window !== 'undefined' ? loadSavedDetailLayout(window.localStorage) : null;
+    return saved && saved.width && saved.height ? { width: saved.width, height: saved.height } : null;
+  });
+  const [detailMaximized, setDetailMaximized] = useState(() => {
+    const saved = typeof window !== 'undefined' ? loadSavedDetailLayout(window.localStorage) : null;
+    return Boolean(saved?.maximized);
+  });
+  const [detailSplitRatio, setDetailSplitRatio] = useState(() => {
+    const saved = typeof window !== 'undefined' ? loadSavedDetailLayout(window.localStorage) : null;
+    return saved?.splitRatio ?? DEFAULT_SPLIT_RATIO;
+  });
+  const [detailResizing, setDetailResizing] = useState(false);
+  const [detailSplitDragging, setDetailSplitDragging] = useState(false);
+  const detailLayoutRef = useRef(null);
+  const scanLayoutRef = useRef(null);
+  const justResizedRef = useRef(false);
   const solutionTextRef = useRef('');
   const [solutionImages, setSolutionImages] = useState([]);
   const solutionImagesRef = useRef([]);
@@ -4671,6 +4892,24 @@ export default function App() {
   }
 
   // --- Load students on mount, then load current student's config ---
+  useEffect(() => {
+    const onWindowResize = () => {
+      setViewportSize({ w: window.innerWidth, h: window.innerHeight });
+    };
+    window.addEventListener('resize', onWindowResize);
+    return () => window.removeEventListener('resize', onWindowResize);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    saveDetailLayout(window.localStorage, {
+      width: detailModalSize?.width ?? null,
+      height: detailModalSize?.height ?? null,
+      maximized: detailMaximized,
+      splitRatio: detailSplitRatio,
+    });
+  }, [detailModalSize, detailMaximized, detailSplitRatio]);
+
   useEffect(() => {
     API.getStudents().then((data) => {
       const list = data.students || [];
@@ -5640,6 +5879,7 @@ export default function App() {
     activeDetailPathRef.current = p.file_path;
     detailAnalyzeSeqRef.current += 1;
     const sol = (typeof p.solution === 'string' ? JSON.parse(p.solution || '{}') : (p.solution || {}));
+    setPreviewSolutionImage(null);
     setDetail(p);
     setDetailTagInput('');
     setDetailError(null);
@@ -5733,6 +5973,114 @@ export default function App() {
   function cancelDiscardClose() {
     setConfirmDiscardClose(false);
     setDetailError('已保留当前修改，可继续编辑或点击“保存”');
+  }
+
+  const defaultDetailSize = getDefaultDetailModalSize(viewportSize.w, viewportSize.h);
+  const effectiveDetailSize = detailMaximized
+    ? getMaximizedDetailModalSize(viewportSize.w, viewportSize.h)
+    : detailModalSize
+      ? clampDetailModalSize(detailModalSize, viewportSize.w, viewportSize.h)
+      : defaultDetailSize;
+  const detailMetrics = computeProportionalMetrics(effectiveDetailSize.height);
+  const useInlineNav = shouldInlineHeaderNav(effectiveDetailSize.width, viewportSize.w, detailMaximized);
+  const isCustomDetailLayout = Boolean(
+    detailMaximized ||
+    detailModalSize !== null ||
+    Math.abs(detailSplitRatio - DEFAULT_SPLIT_RATIO) > 0.001
+  );
+  const leftFr = `${(detailSplitRatio * 100).toFixed(2)}fr`;
+  const rightFr = `${((1 - detailSplitRatio) * 100).toFixed(2)}fr`;
+
+  function markJustResized() {
+    justResizedRef.current = true;
+    setTimeout(() => { justResizedRef.current = false; }, 0);
+  }
+
+  function startDetailResize(direction, e) {
+    if (e.button !== 0 || detailMaximized) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startSize = { width: effectiveDetailSize.width, height: effectiveDetailSize.height };
+    const cursorMap = {
+      n: 'ns-resize', s: 'ns-resize',
+      e: 'ew-resize', w: 'ew-resize',
+      ne: 'nesw-resize', sw: 'nesw-resize',
+      nw: 'nwse-resize', se: 'nwse-resize',
+    };
+    const prevCursor = document.body.style.cursor;
+    document.body.style.cursor = cursorMap[direction] || 'default';
+    setDetailResizing(true);
+
+    const onMove = (ev) => {
+      const next = computeResizedModalSize(
+        startSize,
+        ev.clientX - startX,
+        ev.clientY - startY,
+        direction,
+        window.innerWidth,
+        window.innerHeight
+      );
+      setDetailModalSize(next);
+    };
+    const onEnd = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      document.body.style.cursor = prevCursor;
+      setDetailResizing(false);
+      markJustResized();
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+  }
+
+  function startDetailSplitDrag(layoutEl, e) {
+    if (!layoutEl || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = layoutEl.getBoundingClientRect();
+    if (!rect.width) return;
+
+    const prevCursor = document.body.style.cursor;
+    document.body.style.cursor = 'col-resize';
+    setDetailSplitDragging(true);
+
+    const onMove = (ev) => {
+      setDetailSplitRatio(computeSplitRatio(ev.clientX, rect.left, rect.width));
+    };
+    const onEnd = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      document.body.style.cursor = prevCursor;
+      setDetailSplitDragging(false);
+      markJustResized();
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+  }
+
+  function toggleDetailMaximize() {
+    setDetailMaximized((v) => !v);
+  }
+
+  function resetDetailLayout() {
+    setDetailMaximized(false);
+    setDetailModalSize(null);
+    setDetailSplitRatio(DEFAULT_SPLIT_RATIO);
+  }
+
+  function handleDetailHeaderDoubleClick(e) {
+    if (viewportSize.w < 1100) return;
+    if (e.target.closest('button, input, h2, .detail-title, .detail-inline-nav')) return;
+    toggleDetailMaximize();
   }
 
   // --- 找相似题 ---
@@ -6856,7 +7204,10 @@ export default function App() {
               }
 
               return (
-                <div className="analyze-overlay analyze-workspace">
+                <div
+                  className="analyze-overlay analyze-workspace"
+                  style={{ '--detail-left-fr': leftFr, '--detail-right-fr': rightFr }}
+                >
                   {/* 顶栏：学科徽标 + 题目标题输入 + 文件名 + 返回关闭 */}
                   <div className="detail-header">
                     <div className="detail-header-main">
@@ -6886,7 +7237,7 @@ export default function App() {
 
                   {/* 双栏独立滚动主体 */}
                   <div className="detail-body">
-                    <div className="detail-layout">
+                    <div className="detail-layout" ref={scanLayoutRef}>
                       {/* 左栏：原题图 + 知识点标签（水平流式） + 难度评分 */}
                       <div className="detail-visual">
                         <div className="detail-img-card">
@@ -6942,6 +7293,15 @@ export default function App() {
                           </div>
                         </div>
                       </div>
+
+                      <div
+                        className={'detail-splitter' + (detailSplitDragging ? ' dragging' : '')}
+                        role="separator"
+                        aria-orientation="vertical"
+                        title="拖动调整左右栏宽度，双击恢复默认比例"
+                        onPointerDown={(e) => startDetailSplitDrag(scanLayoutRef.current, e)}
+                        onDoubleClick={() => setDetailSplitRatio(DEFAULT_SPLIT_RATIO)}
+                      />
 
                       {/* 右栏：AI 解题思路（全量展示/编辑） + 默认折叠的 AI 提取题目内容 */}
                       <div className="detail-content">
@@ -7172,6 +7532,8 @@ export default function App() {
                 src={API.imageUrl(scanPreviewImage)}
                 alt="原题预览"
                 onClose={() => setScanPreviewImage(null)}
+                floating={true}
+                initialAlign="left"
               />
             )}
           </div>
@@ -7534,19 +7896,49 @@ export default function App() {
 
       {/* ============ DETAIL MODAL ============ */}
       {detail && (
-        <div className="modal-overlay" onClick={closeDetailModal}>
+        <div
+          className="modal-overlay"
+          onClick={() => {
+            if (justResizedRef.current) return;
+            closeDetailModal();
+          }}
+        >
           <div className="modal-container">
-            {/* 翻页箭头 - 放在 modal 外部，避免触发水平滚动条 */}
-            <button className="detail-nav-btn left" onClick={(e) => { e.stopPropagation(); goToPrevProblem(); }} disabled={!hasPrev} title="上一题 ←">
-              <ChevronLeft size={20} />
-            </button>
-            <button className="detail-nav-btn right" onClick={(e) => { e.stopPropagation(); goToNextProblem(); }} disabled={!hasNext} title="下一题 →">
-              <ChevronRight size={20} />
-            </button>
+            {/* 翻页箭头 - 未全屏且两侧空间足够时放在 modal 外部；否则自动收敛到顶栏 */}
+            {!useInlineNav && (
+              <>
+                <button className="detail-nav-btn left" onClick={(e) => { e.stopPropagation(); goToPrevProblem(); }} disabled={!hasPrev} title="上一题 ←">
+                  <ChevronLeft size={20} />
+                </button>
+                <button className="detail-nav-btn right" onClick={(e) => { e.stopPropagation(); goToNextProblem(); }} disabled={!hasNext} title="下一题 →">
+                  <ChevronRight size={20} />
+                </button>
+              </>
+            )}
 
-            <div className="modal detail-modal" role="dialog" aria-modal="true" aria-label="错题详情" onClick={(e) => e.stopPropagation()}>
-              {/* 1. 固定顶栏：学科 + 可编辑标题 + 题号与时间 + 关闭 */}
-              <div className="detail-header">
+            <div
+              className={
+                'modal detail-modal' +
+                (detailMaximized ? ' maximized' : '') +
+                (detailResizing || detailSplitDragging ? ' resizing' : '')
+              }
+              role="dialog"
+              aria-modal="true"
+              aria-label="错题详情"
+              onClick={(e) => e.stopPropagation()}
+              style={viewportSize.w >= 1100 ? {
+                width: `${effectiveDetailSize.width}px`,
+                height: `${effectiveDetailSize.height}px`,
+                '--detail-left-fr': leftFr,
+                '--detail-right-fr': rightFr,
+                '--detail-img-min-h': `${detailMetrics.imgCardMinHeight}px`,
+                '--detail-img-max-h': `${detailMetrics.imgMaxHeight}px`,
+                '--detail-solution-min-h': `${detailMetrics.solutionMinHeight}px`,
+                '--detail-ocr-max-h': `${detailMetrics.ocrPreviewMaxHeight}px`,
+              } : undefined}
+            >
+              {/* 1. 固定顶栏：学科 + 可编辑标题 + 题号与时间 + 窗口控制 + 关闭 */}
+              <div className="detail-header" onDoubleClick={handleDetailHeaderDoubleClick}>
                 <div className="detail-header-main">
                   {(detail.subject || activeSubject) && (
                     <span className="detail-subject-badge">{detail.subject || activeSubject}</span>
@@ -7577,7 +7969,33 @@ export default function App() {
                 </div>
                 <div className="detail-header-meta">
                   {detailPositionText && (
-                    <span className="detail-meta-chip">{detailPositionText}</span>
+                    useInlineNav ? (
+                      <div className="detail-inline-nav">
+                        <button
+                          type="button"
+                          className="detail-inline-nav-btn"
+                          onClick={goToPrevProblem}
+                          disabled={!hasPrev}
+                          title="上一题 ←"
+                          aria-label="上一题"
+                        >
+                          <ChevronLeft size={14} />
+                        </button>
+                        <span className="detail-meta-chip">{detailPositionText}</span>
+                        <button
+                          type="button"
+                          className="detail-inline-nav-btn"
+                          onClick={goToNextProblem}
+                          disabled={!hasNext}
+                          title="下一题 →"
+                          aria-label="下一题"
+                        >
+                          <ChevronRight size={14} />
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="detail-meta-chip">{detailPositionText}</span>
+                    )
                   )}
                   {detail.created_at && (
                     <span className="detail-meta-chip" title="添加时间">
@@ -7589,6 +8007,26 @@ export default function App() {
                       最近练习 {formatTime(detail.last_practiced_at)}
                     </span>
                   )}
+                  {isCustomDetailLayout && (
+                    <button
+                      type="button"
+                      className="detail-header-tool-btn"
+                      onClick={resetDetailLayout}
+                      title="恢复默认弹窗大小与左右比例"
+                      aria-label="恢复默认弹窗大小"
+                    >
+                      <RotateCcw size={13} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="detail-header-tool-btn"
+                    onClick={toggleDetailMaximize}
+                    title={detailMaximized ? '还原弹窗大小（也可双击顶栏）' : '最大化弹窗（也可双击顶栏）'}
+                    aria-label={detailMaximized ? '还原弹窗大小' : '最大化弹窗'}
+                  >
+                    {detailMaximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                  </button>
                   <button
                     type="button"
                     className="modal-close detail-header-close"
@@ -7602,7 +8040,7 @@ export default function App() {
 
               {/* 2. 中间双栏独立滚动区 */}
               <div className="detail-body">
-                <div className="detail-layout">
+                <div className="detail-layout" ref={detailLayoutRef}>
                   {/* 左栏：高清原题图 + 流式知识点标签 + 掌握/难度/练习 */}
                   <div className="detail-visual">
                     <div className="detail-img-card">
@@ -7687,13 +8125,22 @@ export default function App() {
                     </div>
                   </div>
 
+                  <div
+                    className={'detail-splitter' + (detailSplitDragging ? ' dragging' : '')}
+                    role="separator"
+                    aria-orientation="vertical"
+                    title="拖动调整左右栏宽度，双击恢复默认比例"
+                    onPointerDown={(e) => startDetailSplitDrag(detailLayoutRef.current, e)}
+                    onDoubleClick={() => setDetailSplitRatio(DEFAULT_SPLIT_RATIO)}
+                  />
+
                   {/* 右栏：AI 思路 + 我的解答 + 默认折叠的 AI 题干提取 */}
                   <div className="detail-content">
                     {detail.summary ? (
                       <AiSummaryView
                         summary={detail.summary}
                         collapsible={true}
-                        maxCollapsedHeight={520}
+                        maxCollapsedHeight={detailMetrics.summaryCollapseHeight}
                         resetKey={detail.file_path}
                       />
                     ) : (
@@ -7936,6 +8383,22 @@ export default function App() {
                   </div>
                 </div>
               </div>
+
+              {!detailMaximized && viewportSize.w >= 1100 && (
+                ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'].map((dir) => (
+                  <div
+                    key={dir}
+                    className={`detail-resize-handle ${dir}`}
+                    onPointerDown={(e) => startDetailResize(dir, e)}
+                    title="拖动边缘或角落调整弹窗大小"
+                  />
+                ))
+              )}
+              {detailResizing && (
+                <div className="detail-size-hud">
+                  {effectiveDetailSize.width} × {effectiveDetailSize.height}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -8186,6 +8649,8 @@ export default function App() {
           images={previewNavPaths.map((p) => API.imageUrl(p))}
           index={Math.max(0, previewNavPaths.indexOf(previewSolutionImage))}
           onNavigate={(i) => { const p = previewNavPaths[i]; if (p) setPreviewSolutionImage(p); }}
+          floating={true}
+          initialAlign="left"
         />
       )}
 
