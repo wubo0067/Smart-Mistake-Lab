@@ -1,0 +1,149 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  normalizeMathDelimiters,
+  splitSummarySections,
+  expandInlineCircledSteps,
+  autoSegmentLegacyParagraph,
+  parseSectionBlocks,
+  parseSummary,
+} from './summaryFormat.js';
+
+test('parses new single-question 3-part summary cleanly', () => {
+  const raw = [
+    '思路：利用已知点坐标代入解析式联立求解系数 a、b。',
+    '1. **代入点 A 建立关系**：设抛物线解析式为 y=ax²+bx+2，代入 (-1,0) 得 b=a+2。',
+    '2. **代入点 B 联立求解**：代入 (2,0) 并消元，解得 a=-1，进而 b=1。',
+    '结论：抛物线的解析式为 y=-x²+x+2。',
+  ].join('\n');
+
+  const parsed = parseSummary(raw);
+  assert.equal(parsed.hasMultipleQuestions, false);
+  assert.equal(parsed.sections.length, 1);
+  assert.equal(parsed.sections[0].label, null);
+
+  const blocks = parsed.sections[0].blocks;
+  assert.equal(blocks.length, 4);
+  assert.deepEqual(blocks[0], {
+    type: 'idea',
+    text: '利用已知点坐标代入解析式联立求解系数 a、b。',
+  });
+  assert.deepEqual(blocks[1], {
+    type: 'step',
+    num: '1',
+    title: '代入点 A 建立关系',
+    text: '设抛物线解析式为 y=ax²+bx+2，代入 (-1,0) 得 b=a+2。',
+  });
+  assert.equal(blocks[2].type, 'step');
+  assert.equal(blocks[2].num, '2');
+  assert.deepEqual(blocks[3], {
+    type: 'conclusion',
+    text: '抛物线的解析式为 y=-x²+x+2。',
+  });
+});
+
+test('parses multi-question 3-part summary including (2)i and casework sub-bullets', () => {
+  const raw = [
+    '(1)',
+    '思路：先由直径对直角导角证明垂直。',
+    '1. **设角导互余**：设 α=∠BCD，β=∠ABC，则 α+β=90°。',
+    '结论：CE 是 ⊙O 的切线。',
+    '',
+    '(2)i',
+    '思路：承接第(1)问，按动点位置分类讨论。',
+    '1. **分情况构造相似**：',
+    '- 情况 1：当点 P 在线段 AB 上时，由 AA 判定得相似。',
+    '- 情况 2：当点 P 在延长线上时，不符合题意舍去。',
+    '结论：CF=2CD。',
+  ].join('\n');
+
+  const parsed = parseSummary(raw);
+  assert.equal(parsed.hasMultipleQuestions, true);
+  assert.equal(parsed.sections.length, 2);
+  assert.equal(parsed.sections[0].label, '(1)');
+  assert.equal(parsed.sections[1].label, '(2)i');
+
+  const stepBlock = parsed.sections[1].blocks.find((b) => b.type === 'step');
+  assert.ok(stepBlock);
+  assert.equal(stepBlock.title, '分情况构造相似');
+  assert.ok(stepBlock.text.includes('- 情况 1：'));
+  assert.ok(stepBlock.text.includes('- 情况 2：'));
+});
+
+test('auto-segments legacy geometry wall-of-text losslessly while protecting parentheses', () => {
+  const legacy =
+    '(1) 设 α=∠BCD，β=∠ABC。因为 AB 为直径，O 为圆心，所以 OB=OC，故 ∠OCB=∠OBC=β。又 D 在 AB 上，所以 ∠CBD=∠CBA=β。在 Rt△BCD 中，CD⊥AB，故 α+β=90°。由题设 α=∠BCE，且 CE 在 CB 的外侧、OC 在 CB 的内侧，因此 ∠OCE=∠OCB+∠BCE=β+α=90°。于是 OC⊥CE。CE 经过半径 OC 的外端 C，所以 CE 是 ⊙O 的切线。\n\n' +
+    '(2)i 记 γ=∠BOC。由圆周角定理，∠AOC=2∠ABC=2β；又 A、O、B 共线，所以 γ=180°-2β=2α。由第(1)问知 ∠OCE=90°，而题设 ∠FCE=2β，结合图中 OC 位于 ∠FCE 内部，可得 ∠OCF=∠FCE-∠OCE=2β-90°。因为 β=90°-α，所以 ∠OCF=90°-2α=90°-γ。在 △OCF 中，OC=OF，故 ∠OFC=∠OCF，从而 ∠COF=180°-2(90°-γ)=2γ。取 CF 的中点 H，连接 OH；由等腰三角形性质，OH⊥CF，且 OH 平分 ∠COF，所以 ∠COH=γ。又 CD⊥AB，故在 Rt△OCD 中 ∠COD=γ。于是 Rt△OCH 与 Rt△OCD 中，∠OHC=∠ODC=90°，∠COH=∠COD，OC 为公共边，所以 △OCH≌△OCD（AAS），得 CH=CD。因为 H 是 CF 的中点，所以 CF=2CH=2CD。';
+
+  const parsed = parseSummary(legacy);
+  assert.equal(parsed.sections.length, 2);
+  assert.equal(parsed.sections[0].label, '(1)');
+  assert.equal(parsed.sections[1].label, '(2)i');
+
+  // 每一小问的长段落都被拆分为多个易读短段
+  assert.ok(parsed.sections[0].blocks.length >= 2);
+  assert.ok(parsed.sections[1].blocks.length >= 3);
+
+  // 无损性校验：合并所有段落后每个非空白字符都严格保留
+  const compactOriginal = (s) => s.replace(/^\(\d+\)[i]?\s*/gm, '').replace(/\s+/g, '');
+  const reconstructed1 = parsed.sections[0].blocks.map((b) => b.text).join('').replace(/\s+/g, '');
+  const reconstructed2 = parsed.sections[1].blocks.map((b) => b.text).join('').replace(/\s+/g, '');
+  assert.equal(reconstructed1, compactOriginal(legacy.split('\n\n')[0]));
+  assert.equal(reconstructed2, compactOriginal(legacy.split('\n\n')[1]));
+});
+
+test('expands legacy inline circled steps ① ② into distinct step blocks', () => {
+  const legacyPhysics =
+    '(1) ① 由图乙，当电压表示数 U=3 V 时，对应电流 I=0.2 A。 ② 串联电路中电源电压为 5 V，因此灯泡功率 P=1.5 W。';
+  const parsed = parseSummary(legacyPhysics);
+  assert.equal(parsed.sections.length, 1);
+  assert.equal(parsed.sections[0].label, '(1)');
+  const blocks = parsed.sections[0].blocks;
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[0].type, 'step');
+  assert.equal(blocks[0].num, '①');
+  assert.equal(blocks[1].type, 'step');
+  assert.equal(blocks[1].num, '②');
+});
+
+test('does not misparse decimals (1.5 W), coordinates (2,0), or ratios (P1:P2=5:6)', () => {
+  const text = [
+    '思路：根据功率比计算电阻。',
+    '1. 由功率 P1=(9-6)×0.5=1.5 W 与 P1:P2=5:6，得交点 (2,0)。',
+    '1.5 W 为最大安全功率，满足题意。',
+  ].join('\n');
+
+  const blocks = parseSectionBlocks(text);
+  assert.equal(blocks[0].type, 'idea');
+  assert.equal(blocks[1].type, 'step');
+  assert.equal(blocks[1].num, '1');
+  assert.equal(blocks[1].title, null);
+  // '1.5 W...' attached to step 1 or kept as paragraph, NOT parsed as step '1'
+  assert.ok(!blocks.some((b) => b.type === 'step' && b.num === '1' && b.text.startsWith('5 W')));
+
+  const sec = splitSummarySections('交点为\n(2,0)\n即可。');
+  assert.equal(sec.length, 1);
+  assert.equal(sec[0].label, null);
+});
+
+test('normalizeMathDelimiters converts \\(...\\) and \\[...\\] for KaTeX', () => {
+  const input = '已知 \\( x^2 + y^2 = 1 \\) 且已存在 $a=2$，以及 \\[ S = \\pi r^2 \\]。';
+  assert.equal(
+    normalizeMathDelimiters(input),
+    '已知 $x^2 + y^2 = 1$ 且已存在 $a=2$，以及 $$S = \\pi r^2$$。'
+  );
+});
+
+test('autoSegmentLegacyParagraph protects $...$ internal semicolons', () => {
+  const s =
+    '第一步先仔细观察题干给出的已知条件，题目说明集合关系满足 $a=1; b=2$ 这样的数学表达式并由此继续推导更多几何与代数性质。因为两组三角形满足对应角相等所以相似，对应边成比例的关系可以直接代换已知线段并得到最终的比值关系式子。最后经过一步步化简整理即可顺利求得所需答案。';
+  const chunks = autoSegmentLegacyParagraph(s);
+  assert.ok(chunks.length >= 2);
+  // 确认 $a=1; b=2$ 没有在分号处被切开
+  assert.ok(chunks.some((c) => c.includes('$a=1; b=2$')));
+});
+
+test('expandInlineCircledSteps leaves already line-separated circled steps unchanged', () => {
+  const s = '① 第一步\n② 第二步';
+  assert.equal(expandInlineCircledSteps(s), s);
+});

@@ -6,6 +6,7 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { canonicalTagKey, filterAndSortTags, splitHighlightSegments } from './src/utils/tagSearch.js';
+import { parseSummary, normalizeMathDelimiters } from './src/utils/summaryFormat.js';
 
 function formatTime(ts) {
   if (!ts) return '';
@@ -1119,44 +1120,225 @@ const CSS = `
 .mnb .modal img {
   width: 100%; border-radius: 8px; border: 1.5px solid var(--grid); margin-bottom: 14px;
 }
-/* 详情弹窗：关闭按钮稍微向右上偏移，避免遮挡题目图片 */
-.mnb .modal.detail-modal .modal-close {
-  top: 10px; right: 10px;
-}
-.mnb .modal.detail-modal > img {
-  margin-top: 14px;
-}
+/* 详情弹窗：统一顶栏 + 左右均衡独立滚动体 + 固定底栏 */
 .mnb .modal.detail-modal {
   width: min(94vw, 1400px);
   max-width: 1400px;
+  height: min(90vh, 920px);
+  max-height: 90vh;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.mnb .detail-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--grid);
+  background: var(--paper);
+  flex-shrink: 0;
+}
+.mnb .detail-header-main {
+  display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0;
+}
+.mnb .detail-subject-badge {
+  flex-shrink: 0;
+  font-size: 12px; font-weight: 700;
+  color: var(--accent-2-ink);
+  background: rgba(76, 154, 142, 0.14);
+  border: 1px solid rgba(76, 154, 142, 0.35);
+  border-radius: 6px; padding: 2px 9px;
+}
+.mnb .detail-header-meta {
+  display: flex; align-items: center; gap: 12px; flex-shrink: 0;
+}
+.mnb .detail-meta-chip {
+  font-size: 12px; color: var(--ink-soft);
+  font-family: ui-monospace, "SF Mono", Consolas, monospace;
+  white-space: nowrap;
+}
+.mnb .modal.detail-modal .detail-header-close {
+  position: static; flex-shrink: 0;
+  width: 28px; height: 28px;
+}
+.mnb .detail-body {
+  flex: 1; min-height: 0; overflow: hidden;
+  padding: 16px 20px;
 }
 .mnb .detail-layout {
   display: grid;
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-  gap: 24px;
-  align-items: start;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+  gap: 18px;
+  height: 100%;
+  align-items: stretch;
 }
 .mnb .detail-visual,
-.mnb .detail-content { min-width: 0; }
-.mnb .detail-visual { position: sticky; top: 0; }
-.mnb .detail-visual > img {
-  max-height: 78vh;
-  object-fit: contain;
-}
 .mnb .detail-content {
-  max-height: 78vh;
+  min-width: 0; min-height: 0; height: 100%;
   overflow-y: auto;
-  padding-right: 8px;
+  padding-right: 4px;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
-.mnb .detail-tags { margin-top: 12px; }
-.mnb .detail-tags .tag-row { min-width: 0; align-items: flex-start; }
+.mnb .detail-img-card {
+  position: relative;
+  background: #fff;
+  border: 1.5px solid var(--grid);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
+}
+.mnb .detail-img-card img {
+  width: 100%; max-height: 44vh;
+  object-fit: contain; display: block;
+  margin-bottom: 0; border: none; border-radius: 6px;
+}
+.mnb .detail-img-zoom-hint {
+  position: absolute; right: 10px; bottom: 10px;
+  font-size: 11px; color: var(--ink-soft);
+  background: rgba(251, 248, 240, 0.9);
+  border: 1px solid var(--grid);
+  border-radius: 999px; padding: 2px 8px;
+  pointer-events: none; opacity: 0.78;
+}
+.mnb .detail-card {
+  background: rgba(255, 255, 255, 0.78);
+  border: 1.5px solid var(--grid);
+  border-radius: 10px;
+  padding: 13px 15px;
+  flex-shrink: 0;
+}
+.mnb .detail-card-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 10px;
+}
+.mnb .detail-card-title {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 13.5px; font-weight: 700; color: var(--ink);
+}
+.mnb .detail-card-meta {
+  font-size: 11.5px; color: var(--ink-soft);
+  font-family: ui-monospace, "SF Mono", Consolas, monospace;
+}
+.mnb .detail-tags { margin-top: 0; }
+.mnb .detail-tags .tag-flow {
+  display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px;
+}
 .mnb .detail-tags .tag-pill { max-width: 100%; overflow-wrap: anywhere; }
+.mnb .modal.detail-modal .detail-tags .tag-pill {
+  background: rgba(74, 127, 212, 0.09);
+  border: 1px solid rgba(74, 127, 212, 0.28);
+  color: #1b3f7a;
+  border-radius: 999px;
+  font-size: 12px;
+  padding: 3px 9px;
+}
+.mnb .modal.detail-modal .detail-tags .tag-pill button { color: #4a7fd4; }
+.mnb .modal.detail-modal .detail-tags .tag-pill .tag-edit-input { color: #1b3f7a; }
+.mnb .detail-status-row {
+  display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px;
+}
+.mnb .detail-status-label {
+  font-size: 12px; font-weight: 600; color: var(--ink-soft);
+}
+.mnb .detail-status-split {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 14px; flex-wrap: wrap;
+  padding-top: 10px; border-top: 1px dashed var(--grid);
+}
+.mnb .detail-status-metric {
+  display: flex; align-items: center; gap: 8px;
+}
+.mnb .modal.detail-modal .ai-sum-card {
+  margin-bottom: 0;
+  border-radius: 10px;
+}
+.mnb .detail-solution-card .solution-add-btn { margin-top: 0; }
+.mnb .detail-solution-card textarea {
+  background: var(--paper); border: 1.5px solid var(--grid); border-radius: 8px;
+  font-size: 13.5px; line-height: 1.65;
+}
+.mnb .detail-solution-card textarea:focus { border-color: var(--accent-2); }
+.mnb .detail-collapsible-card {
+  background: rgba(255, 255, 255, 0.65);
+  border: 1.5px solid var(--grid);
+  border-radius: 10px;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+.mnb .detail-collapsible-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; cursor: pointer; user-select: none;
+  background: rgba(245, 243, 236, 0.55);
+  transition: background .12s;
+}
+.mnb .detail-collapsible-head:hover { background: rgba(220, 231, 242, 0.45); }
+.mnb .detail-collapsible-chevron {
+  color: var(--ink-soft); transition: transform .18s;
+}
+.mnb .detail-collapsible-chevron.collapsed { transform: rotate(-90deg); }
+.mnb .detail-collapsible-hint {
+  font-size: 12px; color: var(--pencil); margin-left: 6px; font-weight: 400;
+}
+.mnb .detail-collapsible-body {
+  padding: 12px 14px; border-top: 1px solid var(--grid); background: #fff;
+}
+.mnb .detail-ocr-preview {
+  font-size: 13.5px; line-height: 1.75; color: var(--ink);
+  max-height: 280px; overflow-y: auto; padding-right: 4px;
+}
+.mnb .detail-ocr-preview hr {
+  border: none; border-top: 1px dashed var(--grid); margin: 8px 0;
+}
+.mnb .detail-footer {
+  flex-shrink: 0;
+  border-top: 1px solid var(--grid);
+  background: var(--paper);
+  padding: 10px 20px;
+}
+.mnb .detail-prompt-drawer {
+  margin-bottom: 10px; padding: 10px 12px;
+  border-radius: 8px; border: 1.5px solid rgba(76, 154, 142, 0.35);
+  background: rgba(76, 154, 142, 0.06);
+}
+.mnb .detail-prompt-drawer-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 12.5px; font-weight: 700; color: var(--accent-2-ink);
+  margin-bottom: 6px;
+}
+.mnb .detail-footer-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap;
+}
+.mnb .detail-footer-status {
+  flex: 1; min-width: 140px; font-size: 12.5px;
+  display: flex; align-items: center; gap: 8px;
+}
+.mnb .detail-dirty-dot {
+  color: #b45309; font-weight: 600; font-size: 12px;
+}
+.mnb .detail-footer-actions {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.mnb .save-btn.primary-save {
+  background: var(--accent-2); border-color: var(--accent-2-deep); color: #fff;
+}
+.mnb .save-btn.primary-save:hover:not(:disabled) {
+  background: var(--accent-2-deep);
+}
 @media (max-width: 1099px) {
-  .mnb .detail-layout { display: block; }
-  .mnb .detail-visual { position: static; }
-  .mnb .detail-content { max-height: none; overflow: visible; padding-right: 0; }
+  .mnb .modal.detail-modal { height: auto; max-height: 90vh; overflow-y: auto; }
+  .mnb .detail-header { flex-wrap: wrap; padding: 12px 16px; }
+  .mnb .detail-header-meta { width: 100%; justify-content: space-between; }
+  .mnb .detail-body { overflow: visible; padding: 14px 16px; }
+  .mnb .detail-layout { display: flex; flex-direction: column; height: auto; }
+  .mnb .detail-visual,
+  .mnb .detail-content { height: auto; overflow: visible; padding-right: 0; }
+  .mnb .detail-footer { padding: 10px 16px; }
 }
 .mnb .modal h2 {
   font-family: "Songti SC", "STSong", serif;
@@ -1165,16 +1347,17 @@ const CSS = `
 /* 错题标题：阅读态 h2 与编辑态 input 共用同一套盒模型（行高/内边距/边框/外边距完全一致），
    切换编辑状态时标题区高度不变，垂直居中的弹窗边框就不会上下位移。
    阅读态用透明底边框占位，保证与输入框的 1.5px 边框等宽等高。 */
-.mnb .detail-content .detail-title {
+.mnb .detail-header-main .detail-title {
   font-family: "Songti SC", "STSong", serif;
-  font-size: 19px; font-weight: 700; line-height: 28px;
-  width: 100%; margin: 0 0 10px; padding: 7px 30px 7px 2px;
+  font-size: 18px; font-weight: 700; line-height: 26px;
+  flex: 1; min-width: 0; margin: 0; padding: 4px 6px;
   border: none; border-bottom: 1.5px solid transparent;
   background: transparent; outline: none;
-  min-height: 43.5px; /* 28 行高 + 14 内边距 + 1.5 边框 */
+  min-height: 35.5px;
+  color: var(--ink);
 }
-.mnb .detail-content input.detail-title { border-bottom-color: var(--grid); }
-.mnb .detail-content input.detail-title:focus { border-bottom-color: var(--margin); }
+.mnb .detail-header-main input.detail-title { border-bottom-color: var(--grid); }
+.mnb .detail-header-main input.detail-title:focus { border-bottom-color: var(--margin); }
 .mnb .modal .summary {
   font-size: 15px; line-height: 1.9;
   color: #1b3f7a; /* 加深的深蓝色：AI 分析的解题思路 */
@@ -1189,7 +1372,7 @@ const CSS = `
   white-space: pre-wrap;
   word-break: break-word;
 }
-.mnb .modal .summary .ai-badge {
+.mnb .ai-badge {
   display: inline-block;
   font-size: 11px; font-weight: 700;
   color: #ffffff;
@@ -1198,6 +1381,115 @@ const CSS = `
   padding: 2px 8px;
   margin-right: 8px;
   vertical-align: 1px;
+}
+/* Structured AI summary card */
+.mnb .ai-sum-card {
+  position: relative;
+  font-size: 14.5px; line-height: 1.75;
+  color: #1b3f7a;
+  margin-bottom: 16px;
+  background: rgba(110, 168, 254, 0.08);
+  border: 1.5px solid rgba(110, 168, 254, 0.32);
+  border-left: 4px solid #6ea8fe;
+  border-radius: 8px;
+  padding: 14px 16px;
+  word-break: break-word;
+}
+.mnb .ai-sum-card.compact {
+  margin-bottom: 0;
+  background: rgba(110, 168, 254, 0.06);
+}
+.mnb .ai-sum-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 10px;
+}
+.mnb .ai-sum-head .ai-badge { margin-right: 0; }
+.mnb .ai-sum-count {
+  font-size: 11.5px; font-weight: 600; color: #3b6cc4;
+  background: rgba(74, 127, 212, 0.12);
+  padding: 1px 8px; border-radius: 999px;
+}
+.mnb .ai-sum-body { position: relative; }
+.mnb .ai-sum-body.clamped { overflow: hidden; }
+.mnb .ai-sum-section + .ai-sum-section {
+  margin-top: 14px; padding-top: 14px;
+  border-top: 1.5px dashed rgba(74, 127, 212, 0.32);
+}
+.mnb .ai-sum-q-header {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 8px;
+}
+.mnb .ai-sum-q-badge {
+  display: inline-flex; align-items: center;
+  font-size: 12px; font-weight: 700;
+  color: #1b3f7a; background: rgba(74, 127, 212, 0.16);
+  border: 1px solid rgba(74, 127, 212, 0.35);
+  border-radius: 6px; padding: 1px 9px;
+  font-family: ui-monospace, "SF Mono", Consolas, monospace;
+}
+.mnb .ai-sum-idea {
+  display: flex; align-items: flex-start; gap: 8px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(110, 168, 254, 0.32);
+  border-radius: 6px; padding: 8px 11px; margin-bottom: 10px;
+}
+.mnb .ai-sum-conclusion {
+  display: flex; align-items: flex-start; gap: 8px;
+  background: rgba(76, 154, 142, 0.11);
+  border: 1px solid rgba(76, 154, 142, 0.34);
+  border-radius: 6px; padding: 8px 11px; margin-top: 10px;
+  color: #174b42;
+}
+.mnb .ai-sum-tag {
+  flex-shrink: 0; font-size: 11px; font-weight: 700;
+  border-radius: 4px; padding: 2px 7px; margin-top: 2px;
+  line-height: 1.4;
+}
+.mnb .ai-sum-tag.idea { background: #3b6cc4; color: #fff; }
+.mnb .ai-sum-tag.conclusion { background: var(--accent-2); color: #fff; }
+.mnb .ai-sum-block-text { flex: 1; min-width: 0; }
+.mnb .ai-sum-step {
+  display: flex; align-items: flex-start; gap: 9px;
+  margin-bottom: 9px;
+}
+.mnb .ai-sum-step:last-child { margin-bottom: 0; }
+.mnb .ai-sum-step-num {
+  flex-shrink: 0; min-width: 22px; height: 22px; padding: 0 5px;
+  border-radius: 999px; background: #4a7fd4; color: #fff;
+  font-size: 11.5px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+  margin-top: 3px;
+}
+.mnb .ai-sum-step-body { flex: 1; min-width: 0; }
+.mnb .ai-sum-step-title {
+  font-weight: 700; color: #153162; font-size: 14px; margin-bottom: 2px;
+}
+.mnb .ai-sum-para { margin-bottom: 8px; }
+.mnb .ai-sum-para:last-child { margin-bottom: 0; }
+.mnb .ai-sum-md p { margin: 0; }
+.mnb .ai-sum-md p + p { margin-top: 6px; }
+.mnb .ai-sum-md ul, .mnb .ai-sum-md ol { margin: 4px 0 2px 18px; padding: 0; }
+.mnb .ai-sum-md li { margin: 2px 0; }
+.mnb .ai-sum-md strong { color: #122c59; }
+.mnb .ai-sum-conclusion .ai-sum-md strong { color: #103e36; }
+.mnb .ai-sum-md .katex { font-size: 1.02em; }
+.mnb .ai-sum-fade {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 48px;
+  background: linear-gradient(to bottom, rgba(244, 248, 255, 0), rgba(242, 247, 255, 0.96));
+  pointer-events: none;
+}
+.mnb .ai-sum-expand-bar {
+  display: flex; justify-content: center; margin-top: 8px;
+  padding-top: 6px; border-top: 1px solid rgba(110, 168, 254, 0.25);
+}
+.mnb .ai-sum-expand-btn {
+  border: 1px solid rgba(74, 127, 212, 0.45);
+  background: rgba(255, 255, 255, 0.85);
+  color: #27539e; font-size: 12px; font-weight: 600;
+  border-radius: 999px; padding: 3px 14px; cursor: pointer;
+  font-family: inherit; transition: all .12s;
+}
+.mnb .ai-sum-expand-btn:hover {
+  background: #4a7fd4; color: #fff; border-color: #4a7fd4;
 }
 .mnb .field-label-ai {
   display: inline-flex;
@@ -3101,6 +3393,134 @@ const KbMarkdown = React.memo(function KbMarkdown({ text }) {
   );
 });
 
+const AiSummaryMarkdown = React.memo(function AiSummaryMarkdown({ text }) {
+  const normalized = useMemo(() => normalizeMathDelimiters(text || ''), [text]);
+  return (
+    <div className="ai-sum-md">
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]}>
+        {normalized}
+      </ReactMarkdown>
+    </div>
+  );
+});
+
+const AiSummaryView = React.memo(function AiSummaryView({
+  summary,
+  collapsible = true,
+  maxCollapsedHeight = 520,
+  resetKey = '',
+  showHeader = true,
+}) {
+  const parsed = useMemo(() => parseSummary(summary || ''), [summary]);
+  const [expanded, setExpanded] = useState(false);
+  const [isOverflowing, setIsOverflowing] = useState(false);
+  const bodyRef = useRef(null);
+
+  useEffect(() => {
+    setExpanded(false);
+  }, [resetKey, summary]);
+
+  useLayoutEffect(() => {
+    if (!collapsible) {
+      setIsOverflowing(false);
+      return;
+    }
+    const el = bodyRef.current;
+    if (!el) return;
+    const measure = () => {
+      setIsOverflowing(el.scrollHeight > maxCollapsedHeight + 12);
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+  }, [parsed, collapsible, maxCollapsedHeight, resetKey]);
+
+  if (!summary || parsed.sections.length === 0) return null;
+
+  const isClamped = Boolean(collapsible && !expanded && isOverflowing);
+
+  return (
+    <div className={'ai-sum-card' + (!showHeader ? ' compact' : '')}>
+      {showHeader && (
+        <div className="ai-sum-head">
+          <span className="ai-badge">AI 思路</span>
+          {parsed.sections.length > 1 && (
+            <span className="ai-sum-count">共 {parsed.sections.length} 问</span>
+          )}
+        </div>
+      )}
+      <div
+        ref={bodyRef}
+        className={'ai-sum-body' + (isClamped ? ' clamped' : '')}
+        style={isClamped ? { maxHeight: `${maxCollapsedHeight}px` } : undefined}
+      >
+        {parsed.sections.map((sec, sIdx) => (
+          <div key={sIdx} className="ai-sum-section">
+            {sec.label && (
+              <div className="ai-sum-q-header">
+                <span className="ai-sum-q-badge">{sec.label}</span>
+              </div>
+            )}
+            {sec.blocks.map((block, bIdx) => {
+              if (block.type === 'idea') {
+                return (
+                  <div key={bIdx} className="ai-sum-idea">
+                    <span className="ai-sum-tag idea">思路</span>
+                    <div className="ai-sum-block-text">
+                      <AiSummaryMarkdown text={block.text} />
+                    </div>
+                  </div>
+                );
+              }
+              if (block.type === 'conclusion') {
+                return (
+                  <div key={bIdx} className="ai-sum-conclusion">
+                    <span className="ai-sum-tag conclusion">结论</span>
+                    <div className="ai-sum-block-text">
+                      <AiSummaryMarkdown text={block.text} />
+                    </div>
+                  </div>
+                );
+              }
+              if (block.type === 'step') {
+                return (
+                  <div key={bIdx} className="ai-sum-step">
+                    <span className="ai-sum-step-num">{block.num}</span>
+                    <div className="ai-sum-step-body">
+                      {block.title && <div className="ai-sum-step-title">{block.title}</div>}
+                      {block.text && <AiSummaryMarkdown text={block.text} />}
+                    </div>
+                  </div>
+                );
+              }
+              return (
+                <div key={bIdx} className="ai-sum-para">
+                  <AiSummaryMarkdown text={block.text} />
+                </div>
+              );
+            })}
+          </div>
+        ))}
+        {isClamped && <div className="ai-sum-fade" aria-hidden="true" />}
+      </div>
+      {collapsible && isOverflowing && (
+        <div className="ai-sum-expand-bar">
+          <button
+            type="button"
+            className="ai-sum-expand-btn"
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {expanded ? '收起 ▴' : '展开全部 ▾'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
+
 function KbServiceBanner({ health, healthLoading, onRetry }) {
   if (healthLoading) {
     return <div className="kb-banner info"><Loader2 size={14} className="spin" /> 正在连接知识库服务…</div>;
@@ -3973,6 +4393,7 @@ export default function App() {
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState(null);
   const [draft, setDraft] = useState(null);
+  const [scanSummaryMode, setScanSummaryMode] = useState('preview'); // 'preview' | 'edit'
   const [tagInput, setTagInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState('');
@@ -4076,6 +4497,8 @@ export default function App() {
   const [editTitleValue, setEditTitleValue] = useState('');
   const detailContentRef = useRef('');
   const detailContentTextareaRef = useRef(null);
+  const [detailContentExpanded, setDetailContentExpanded] = useState(false);
+  const [detailContentMode, setDetailContentMode] = useState('preview'); // 'preview' | 'edit'
   const [detailMastery, setDetailMastery] = useState('');
   const [detailDifficulty, setDetailDifficulty] = useState(3);
   const [detailPracticeCount, setDetailPracticeCount] = useState(0);
@@ -4706,6 +5129,7 @@ export default function App() {
         tags: Array.isArray(result.tags) ? result.tags : [],
         difficulty: aiDifficulty
       });
+      setScanSummaryMode((result.summary || '').trim() ? 'preview' : 'edit');
       console.groupEnd();
     } catch (e) {
       console.groupEnd();
@@ -4717,6 +5141,7 @@ export default function App() {
       console.error('[Analysis] exception:', e.message, e);
       setAnalysisError(e.message || 'AI analysis failed');
       setDraft({ title: '', summary: '', content: '', tags: [], difficulty: 3 });
+      setScanSummaryMode('edit');
     } finally {
       if (analyzeAbortRef.current === controller) analyzeAbortRef.current = null;
       setAnalyzing(false);
@@ -5111,6 +5536,8 @@ export default function App() {
     setEditingTitle(false);
     setEditTitleValue(p.title || '');
     detailContentRef.current = p.content || '';
+    setDetailContentExpanded(false);
+    setDetailContentMode('preview');
     setDetailMastery(p.mastery || 'unfamiliar');
     setDetailDifficulty(typeof p.difficulty === 'number' ? p.difficulty : 3);
     setDetailPracticeCount(p.practice_count || 0);
@@ -5566,6 +5993,14 @@ export default function App() {
 
   function saveDetailContent() {
     applyDetailDraft({ content: detailContentRef.current });
+  }
+
+  function switchDetailContentMode(mode) {
+    if (mode === detailContentMode) return;
+    if (detailContentMode === 'edit' && mode === 'preview') {
+      saveDetailContent();
+    }
+    setDetailContentMode(mode);
   }
 
   function getSolutionFullPath(filename) {
@@ -6255,10 +6690,37 @@ export default function App() {
                           placeholder="例如：相似三角形与中位线综合题" />
                       </div>
                       <div className="field">
-                        <label className="field-label">题目复述</label>
-                        <textarea rows={4} value={draft.summary}
-                          onChange={(e) => setDraft({ ...draft, summary: e.target.value })}
-                          placeholder="题目的文字描述，方便以后搜索" />
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+                          <label className="field-label field-label-ai" style={{ marginBottom: 0 }}>💡 AI 解题思路</label>
+                          <div className="scope-toggle">
+                            <button
+                              type="button"
+                              className={'scope-btn' + (scanSummaryMode === 'preview' ? ' active' : '')}
+                              onClick={() => setScanSummaryMode('preview')}
+                            >
+                              排版预览
+                            </button>
+                            <button
+                              type="button"
+                              className={'scope-btn' + (scanSummaryMode === 'edit' ? ' active' : '')}
+                              onClick={() => setScanSummaryMode('edit')}
+                            >
+                              编辑原文
+                            </button>
+                          </div>
+                        </div>
+                        {scanSummaryMode === 'preview' && (draft.summary || '').trim() ? (
+                          <AiSummaryView
+                            summary={draft.summary}
+                            collapsible={false}
+                            showHeader={false}
+                            resetKey={analyzingFile || ''}
+                          />
+                        ) : (
+                          <textarea rows={8} value={draft.summary}
+                            onChange={(e) => setDraft({ ...draft, summary: e.target.value })}
+                            placeholder="AI 解题思路，支持按「思路 / 1. 2. 3. / 结论」分段编写或微调" />
+                        )}
                       </div>
                       <div className="field">
                         <label className="field-label field-label-ai">✨ AI 提取题目内容</label>
@@ -6763,218 +7225,348 @@ export default function App() {
             </button>
 
             <div className="modal detail-modal" role="dialog" aria-modal="true" aria-label="错题详情" onClick={(e) => e.stopPropagation()}>
-              <button type="button" className="modal-close" onClick={closeDetailModal} aria-label="关闭"><X size={16} /></button>
-              <div className="detail-layout">
-                <div className="detail-visual">
-                  <img src={API.imageUrl(detail.file_path)} alt={detail.title}
-                    onDoubleClick={() => setPreviewSolutionImage(detail.file_path)}
-                    style={{ cursor: 'zoom-in' }}
-                    title="双击查看大图（滚轮缩放）" />
-
-                  {/* 位置信息 */}
-                  {detailPositionText && (
-                    <div style={{ display: 'flex', alignItems: 'center', marginBottom: 6 }}>
-                      <span className="detail-position">{detailPositionText}</span>
-                    </div>
+              {/* 1. 固定顶栏：学科 + 可编辑标题 + 题号与时间 + 关闭 */}
+              <div className="detail-header">
+                <div className="detail-header-main">
+                  {(detail.subject || activeSubject) && (
+                    <span className="detail-subject-badge">{detail.subject || activeSubject}</span>
                   )}
-                  <div className="detail-tags">
-                                      <label className="field-label field-label-hl hl-tags">🏷️ 知识点标签</label>
-                    <div className="tag-list-vertical">
-                      {(detail.tags || []).map((t) => (
-                        <div key={t} className="tag-row">
-                          <TagPill tag={t} onDelete={removeDetailTag} onEdit={editDetailTag} />
-                        </div>
-                      ))}
-                      {(detail.tags || []).length === 0 && (
-                        <span style={{ fontSize: 12.5, color: 'var(--ink-soft)' }}>还没有标签</span>
-                      )}
-                    </div>
-                    {(() => {
-                      const detailSubj = detail.subject || activeSubject;
-                      const detailKp = kpCache[detailSubj] || { standard: [], existing: [] };
-                      return (
-                        <TagAutocompleteInput
-                          value={detailTagInput}
-                          onChange={setDetailTagInput}
-                          onSelect={addDetailTagValue}
-                          standardPoints={detailKp.standard}
-                          existingTags={detailKp.existing}
-                          excludeTags={detail.tags || []}
-                          placeholder="搜索标准考点 / 拼音，或输入新标签…"
-                          style={{ marginBottom: 18 }}
-                        />
-                      );
-                    })()}
-                  </div>
-                </div>
-                <div className="detail-content">
-
-                  {/* 可编辑标题 */}
                   {editingTitle ? (
-                    <input type="text" className="detail-title" value={editTitleValue}
+                    <input
+                      type="text"
+                      className="detail-title"
+                      value={editTitleValue}
                       onChange={(e) => setEditTitleValue(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') saveDetailTitle();
                         if (e.key === 'Escape') { setEditTitleValue(detail.title || ''); setEditingTitle(false); }
                       }}
                       onBlur={saveDetailTitle}
-                      autoFocus />
+                      autoFocus
+                    />
                   ) : (
-                    <h2 className="detail-title"
+                    <h2
+                      className="detail-title"
                       onClick={() => { setEditingTitle(true); setEditTitleValue(detail.title || ''); }}
-                      style={{ cursor: 'pointer' }} title="点击编辑标题">
-                      {detail.title || '未命名题目'} <Edit3 size={13} style={{ opacity: 0.4, verticalAlign: 'middle' }} />
+                      style={{ cursor: 'pointer' }}
+                      title="点击编辑标题"
+                    >
+                      {detail.title || '未命名题目'} <Edit3 size={13} style={{ opacity: 0.45, verticalAlign: 'middle' }} />
                     </h2>
                   )}
-
-                  {detail.summary ? (
-                    <div className="summary">
-                      <span className="ai-badge">AI 思路</span>
-                      {detail.summary}
-                    </div>
-                  ) : (
-                    <div className="summary" style={{ color: 'var(--pencil)', opacity: 0.8 }}>
-                      暂无 AI 解题思路，可在下方点击「AI 重新分析」生成
-                    </div>
+                </div>
+                <div className="detail-header-meta">
+                  {detailPositionText && (
+                    <span className="detail-meta-chip">{detailPositionText}</span>
                   )}
+                  {detail.created_at && (
+                    <span className="detail-meta-chip" title="添加时间">
+                      添加于 {formatTime(detail.created_at)}
+                    </span>
+                  )}
+                  {detail.last_practiced_at && (
+                    <span className="detail-meta-chip" title="最近练习时间">
+                      最近练习 {formatTime(detail.last_practiced_at)}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="modal-close detail-header-close"
+                    onClick={closeDetailModal}
+                    aria-label="关闭"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
 
-                  <div className="field" style={{ marginBottom: 14 }}>
-                    <label className="field-label field-label-ai">✨ AI 提取题目内容</label>
-                    {/* 非受控：值存在 ref，打字不触发 App 重渲染（防抖动）；key 按题重挂载以载入新题内容 */}
-                    <textarea key={`content-${detail.file_path}`} ref={detailContentTextareaRef} rows={6}
-                      defaultValue={detailContentRef.current}
-                      onChange={(e) => { detailContentRef.current = e.target.value; }}
-                      onBlur={saveDetailContent}
-                      placeholder="AI 从图片中提取的题目内容，可手动修正" />
+              {/* 2. 中间双栏独立滚动区 */}
+              <div className="detail-body">
+                <div className="detail-layout">
+                  {/* 左栏：高清原题图 + 流式知识点标签 + 掌握/难度/练习 */}
+                  <div className="detail-visual">
+                    <div className="detail-img-card">
+                      <img
+                        src={API.imageUrl(detail.file_path)}
+                        alt={detail.title}
+                        onDoubleClick={() => setPreviewSolutionImage(detail.file_path)}
+                        style={{ cursor: 'zoom-in' }}
+                        title="双击查看大图（滚轮缩放）"
+                      />
+                      <span className="detail-img-zoom-hint">双击查看大图</span>
+                    </div>
+
+                    <div className="detail-card detail-tags">
+                      <div className="detail-card-head">
+                        <span className="detail-card-title">🏷️ 知识点标签</span>
+                        <span className="detail-card-meta">{(detail.tags || []).length} 个</span>
+                      </div>
+                      <div className="tag-flow">
+                        {(detail.tags || []).map((t) => (
+                          <TagPill key={t} tag={t} onDelete={removeDetailTag} onEdit={editDetailTag} />
+                        ))}
+                        {(detail.tags || []).length === 0 && (
+                          <span style={{ fontSize: 12.5, color: 'var(--ink-soft)' }}>还没有标签</span>
+                        )}
+                      </div>
+                      {(() => {
+                        const detailSubj = detail.subject || activeSubject;
+                        const detailKp = kpCache[detailSubj] || { standard: [], existing: [] };
+                        return (
+                          <TagAutocompleteInput
+                            value={detailTagInput}
+                            onChange={setDetailTagInput}
+                            onSelect={addDetailTagValue}
+                            standardPoints={detailKp.standard}
+                            existingTags={detailKp.existing}
+                            excludeTags={detail.tags || []}
+                            placeholder="搜索标准考点 / 拼音，或输入新标签…"
+                          />
+                        );
+                      })()}
+                    </div>
+
+                    <div className="detail-card">
+                      <div className="detail-card-head">
+                        <span className="detail-card-title">🎯 掌握与练习</span>
+                      </div>
+                      <div className="detail-status-row">
+                        <span className="detail-status-label">掌握程度</span>
+                        <div className="mastery-group">
+                          {['mastered', 'unfamiliar', 'practice'].map((val) => (
+                            <label key={val} className={'mastery-option' + (detailMastery === val ? ' active' : '')}>
+                              <input
+                                type="radio"
+                                name="mastery"
+                                value={val}
+                                checked={detailMastery === val}
+                                onChange={() => saveDetailMastery(val)}
+                              />
+                              <span
+                                className="mastery-light"
+                                style={{ width: 10, height: 10, background: MASTERY_META[val].color }}
+                              />
+                              <span>{MASTERY_META[val].label}</span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="detail-status-split">
+                        <div className="detail-status-metric">
+                          <span className="detail-status-label">难度</span>
+                          <StarRating value={detailDifficulty} onChange={setDetailDifficulty} />
+                        </div>
+                        <div className="detail-status-metric">
+                          <span className="detail-status-label">练习次数</span>
+                          <span className="practice-count">{detailPracticeCount}</span>
+                          <button type="button" className="practice-btn" onClick={incrementPractice} title="练习 +1">
+                            +1
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   </div>
 
-                  {/* 时间信息 */}
-                  <div className="timestamp-row">
-                    {detail.created_at && (
-                      <span className="timestamp">📅 添加于 {formatTime(detail.created_at)}</span>
+                  {/* 右栏：AI 思路 + 我的解答 + 默认折叠的 AI 题干提取 */}
+                  <div className="detail-content">
+                    {detail.summary ? (
+                      <AiSummaryView
+                        summary={detail.summary}
+                        collapsible={true}
+                        maxCollapsedHeight={520}
+                        resetKey={detail.file_path}
+                      />
+                    ) : (
+                      <div className="detail-card" style={{ color: 'var(--pencil)' }}>
+                        暂无 AI 解题思路，可在下方点击「AI 重新分析」生成
+                      </div>
                     )}
-                    {detail.last_practiced_at && (
-                      <span className="timestamp">🕐 最近练习 {formatTime(detail.last_practiced_at)}</span>
-                    )}
-                  </div>
 
-                  <div className="field solution-section">
-                                      <label className="field-label field-label-hl hl-solution">📝 解答</label>
-                    <textarea
-                      key={`solution-${detail.file_path}`}
-                      ref={solutionTextareaRef}
-                      rows={5}
-                      defaultValue={solutionTextRef.current}
-                      onChange={(e) => { solutionTextRef.current = e.target.value; setDetailDirty(true); }}
-                      onBlur={saveSolutionText}
-                      onPaste={handleSolutionPaste}
-                      placeholder="输入解题思路，或直接在这里粘贴截图…"
-                    />
-                    {solutionImages.length > 0 && (
-                      <div className="solution-images">
-                        {solutionImages.map((filename) => (
-                          <div key={filename} className="solution-img-wrapper">
-                            <img src={API.imageUrl(getSolutionFullPath(filename))} alt={filename}
-                              onDoubleClick={() => setPreviewSolutionImage(getSolutionFullPath(filename))}
-                              title="双击查看原图" />
-                            <button className="solution-img-delete"
-                              onClick={(e) => { e.stopPropagation(); deleteSolutionImage(filename); }}
-                              title="删除解答图片">
-                              <X size={10} />
+                    <div className="detail-card detail-solution-card">
+                      <div className="detail-card-head">
+                        <span className="detail-card-title">📝 我的解答</span>
+                        <button
+                          type="button"
+                          className="solution-add-btn"
+                          onClick={() => solutionFileInputRef.current?.click()}
+                        >
+                          <Plus size={13} /> 添加图片
+                        </button>
+                      </div>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        ref={solutionFileInputRef}
+                        onChange={handleSolutionFileSelect}
+                        style={{ display: 'none' }}
+                      />
+                      <textarea
+                        key={`solution-${detail.file_path}`}
+                        ref={solutionTextareaRef}
+                        rows={5}
+                        defaultValue={solutionTextRef.current}
+                        onChange={(e) => { solutionTextRef.current = e.target.value; setDetailDirty(true); }}
+                        onBlur={saveSolutionText}
+                        onPaste={handleSolutionPaste}
+                        placeholder="输入你的解题思路或易错反思，也可以直接在这里粘贴截图…"
+                      />
+                      {solutionImages.length > 0 && (
+                        <div className="solution-images">
+                          {solutionImages.map((filename) => (
+                            <div key={filename} className="solution-img-wrapper">
+                              <img
+                                src={API.imageUrl(getSolutionFullPath(filename))}
+                                alt={filename}
+                                onDoubleClick={() => setPreviewSolutionImage(getSolutionFullPath(filename))}
+                                title="双击查看原图"
+                              />
+                              <button
+                                type="button"
+                                className="solution-img-delete"
+                                onClick={(e) => { e.stopPropagation(); deleteSolutionImage(filename); }}
+                                title="删除解答图片"
+                              >
+                                <X size={10} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="detail-collapsible-card">
+                      <div
+                        className="detail-collapsible-head"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setDetailContentExpanded((v) => !v)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setDetailContentExpanded((v) => !v);
+                          }
+                        }}
+                      >
+                        <span className="detail-card-title">
+                          <ChevronDown
+                            size={14}
+                            className={'detail-collapsible-chevron' + (detailContentExpanded ? '' : ' collapsed')}
+                          />
+                          <Sparkles size={13} color="#4a7fd4" />
+                          AI 提取题目内容
+                          {!detailContentExpanded && (
+                            <span className="detail-collapsible-hint">点击展开查看 / 修正 OCR 题干</span>
+                          )}
+                        </span>
+                        {detailContentExpanded && (
+                          <div className="scope-toggle" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              className={'scope-btn' + (detailContentMode === 'preview' ? ' active' : '')}
+                              onClick={() => switchDetailContentMode('preview')}
+                            >
+                              排版预览
+                            </button>
+                            <button
+                              type="button"
+                              className={'scope-btn' + (detailContentMode === 'edit' ? ' active' : '')}
+                              onClick={() => switchDetailContentMode('edit')}
+                            >
+                              编辑原文
                             </button>
                           </div>
-                        ))}
+                        )}
                       </div>
-                    )}
-                    <input type="file" accept="image/*" ref={solutionFileInputRef}
-                      onChange={handleSolutionFileSelect} style={{ display: 'none' }} />
-                    <button className="solution-add-btn"
-                      onClick={() => solutionFileInputRef.current?.click()}>
-                      <Plus size={13} /> 添加图片
-                    </button>
+                      {detailContentExpanded && (
+                        <div className="detail-collapsible-body">
+                          {detailContentMode === 'preview' ? (
+                            (detailContentRef.current || detail.content || '').trim() ? (
+                              <div className="detail-ocr-preview">
+                                <AiSummaryMarkdown text={detailContentRef.current || detail.content || ''} />
+                              </div>
+                            ) : (
+                              <div style={{ fontSize: 12.5, color: 'var(--pencil)' }}>
+                                暂无提取文本，可切换到「编辑原文」手动补充。
+                              </div>
+                            )
+                          ) : (
+                            <textarea
+                              key={`content-${detail.file_path}`}
+                              ref={detailContentTextareaRef}
+                              rows={7}
+                              defaultValue={detailContentRef.current}
+                              onChange={(e) => { detailContentRef.current = e.target.value; setDetailDirty(true); }}
+                              onBlur={saveDetailContent}
+                              placeholder="AI 从图片中提取的题目内容，可手动修正"
+                            />
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
+                </div>
+              </div>
 
-                  {/* 掌握程度 + 练习计数 */}
-                                    <div className="meta-row">
-                                      <div className="field meta-item meta-item-mastery">
-                                        <label className="field-label field-label-hl hl-mastery">🎯 掌握程度</label>
-                                        <div className="meta-value mastery-group">
-                        {['mastered', 'unfamiliar', 'practice'].map((val) => (
-                          <label key={val} className={'mastery-option' + (detailMastery === val ? ' active' : '')}>
-                            <input type="radio" name="mastery" value={val}
-                              checked={detailMastery === val}
-                              onChange={() => saveDetailMastery(val)} />
-                            <span className="mastery-light"
-                              style={{ width: 11, height: 11, background: MASTERY_META[val].color }} />
-                            <span>{MASTERY_META[val].label}</span>
-                          </label>
-                        ))}
-                      </div>
+              {/* 3. 固定底栏：状态提示 + 方向提示抽屉 + 操作按钮 */}
+              <div className="detail-footer">
+                {confirmDiscardClose && (
+                  <div className="confirm-bar" role="alertdialog" aria-label="确认放弃未保存的修改" style={{ marginTop: 0, marginBottom: 10 }}>
+                    <span>当前有未保存的修改，关闭后将丢失。确定要放弃并关闭吗？</span>
+                    <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 8 }}>
+                      <button type="button" className="mini-btn" onClick={cancelDiscardClose}>继续编辑</button>
+                      <button type="button" className="mini-btn danger" onClick={() => { setConfirmDiscardClose(false); closeDetailModal(); }}>放弃并关闭</button>
+                    </span>
+                  </div>
+                )}
+
+                {detailPromptOpen && (
+                  <div className="detail-prompt-drawer">
+                    <div className="detail-prompt-drawer-head">
+                      <span>🎯 AI 分析方向提示（可选）</span>
+                      <button
+                        type="button"
+                        className="tag-sidebar-search-clear"
+                        onClick={() => setDetailPromptOpen(false)}
+                        title="收起方向提示"
+                      >
+                        <X size={13} />
+                      </button>
                     </div>
-                                      <div className="field meta-item">
-                                        <label className="field-label field-label-hl hl-difficulty">⭐ 难度评分</label>
-                                        <div className="meta-value">
-                                          <StarRating value={detailDifficulty} onChange={setDetailDifficulty} />
-                                        </div>
-                                      </div>
-                                      <div className="field meta-item meta-item-center">
-                                        <label className="field-label field-label-hl hl-practice">🔁 练习次数</label>
-                                        <div className="meta-value">
-                                          <span className="practice-count">{detailPracticeCount}</span>
-                                          <button className="practice-btn" onClick={incrementPractice} title="练习 +1">+1</button>
-                                        </div>
-                                      </div>
-                                    </div>
+                    <textarea
+                      rows={2}
+                      defaultValue={detailUserPromptRef.current}
+                      onChange={(e) => { detailUserPromptRef.current = e.target.value; }}
+                      placeholder="告诉 AI 你的解题方向或知识范围，例如：我还没学动能定理，请用受力分析和牛顿第二定律的方法讲解；或：请用初中方法解答…"
+                    />
+                  </div>
+                )}
 
-                  {detailError && <div className="save-msg error" style={{ marginTop: -10, marginBottom: 12 }}>{detailError}</div>}
-                  {detailSaving && <div className="save-msg" style={{ marginTop: -10, marginBottom: 12 }}>保存中…</div>}
-                  {detailAnalyzeMsg && <div className="save-msg" style={{ marginTop: -10, marginBottom: 12 }}>{detailAnalyzeMsg}</div>}
-
-                  {confirmDiscardClose && (
-                    <div className="confirm-bar" role="alertdialog" aria-label="确认放弃未保存的修改">
-                      <span>当前有未保存的修改，关闭后将丢失。确定要放弃并关闭吗？</span>
-                      <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 8 }}>
-                        <button className="mini-btn" onClick={cancelDiscardClose}>继续编辑</button>
-                        <button className="mini-btn danger" onClick={() => { setConfirmDiscardClose(false); closeDetailModal(); }}>放弃并关闭</button>
-                      </span>
-                    </div>
-                  )}
-
-                  {/* AI 重新分析的自定义提示：让用户指定解题方向/知识范围 */}
-                  <div className="reanalyze-prompt">
-                    <button type="button" className={'reanalyze-prompt-toggle' + (detailPromptOpen ? ' open' : '')}
+                <div className="detail-footer-bar">
+                  <div className="detail-footer-status">
+                    {detailError ? (
+                      <span className="save-msg error" style={{ margin: 0 }}>{detailError}</span>
+                    ) : focusError ? (
+                      <span className="save-msg error" style={{ margin: 0 }}>{focusError}</span>
+                    ) : detailSaving ? (
+                      <span className="save-msg" style={{ margin: 0 }}>保存中…</span>
+                    ) : detailAnalyzeMsg ? (
+                      <span className="save-msg" style={{ margin: 0 }}>{detailAnalyzeMsg}</span>
+                    ) : detailDirty ? (
+                      <span className="detail-dirty-dot">● 有未保存修改</span>
+                    ) : null}
+                  </div>
+                  <div className="detail-footer-actions">
+                    <button
+                      type="button"
+                      className={'reanalyze-prompt-toggle' + (detailPromptOpen ? ' open' : '')}
                       onClick={() => setDetailPromptOpen((v) => !v)}
-                      title="填写后，AI 重新分析会优先按你指定的方向/知识范围解题">
-                      <Target size={13} />
-                      AI 分析方向提示（可选）
-                      <ChevronDown size={13} className="reanalyze-prompt-chevron" />
+                      title="填写后，AI 重新分析会优先按你指定的方向/知识范围解题"
+                    >
+                      <Target size={13} /> 方向提示
                     </button>
-                    {detailPromptOpen && (
-                      // 非受控 textarea：输入只写 ref，不触发 React 重渲染（防抖动）；
-                      // 折叠再展开时通过 defaultValue 恢复已输入内容
-                      <textarea rows={3} defaultValue={detailUserPromptRef.current}
-                        onChange={(e) => { detailUserPromptRef.current = e.target.value; }}
-                        placeholder="告诉 AI 你的解题方向或知识范围，例如：我还没学动能定理，请用受力分析和牛顿第二定律的方法讲解；或：请用初中方法解答…"
-                        style={{ marginTop: 8 }} />
-                    )}
-                  </div>
-
-                  <div className="modal-actions">
-                    <button className="save-btn" style={{ marginTop: 0 }} onClick={saveDetail} disabled={detailSaving || !detailDirty}>
-                      {detailSaving ? '保存中…' : '保存修改'}
-                    </button>
-                    <button className="save-btn secondary" style={{ marginTop: 0 }}
-                      onClick={reanalyzeDetail} disabled={detailAnalyzing || detailSaving}
-                      title="调用 AI 重新识别题目，标签将与已有标签合并，解题思路将被更新">
-                      {detailAnalyzing ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
-                      {detailAnalyzing ? 'AI 分析中…' : 'AI 重新分析'}
-                    </button>
-                    <button className="save-btn secondary similar-detail-btn" style={{ marginTop: 0 }}
-                      onClick={openSimilarFromDetail} disabled={detailSaving}
-                      title="根据当前题目的题干和知识点，在错题库中查找相同 / 变体 / 类似的题（自动排除本题）">
-                      🔍 找相似
-                    </button>
-                    <button className={'focus-btn' + (detail.is_focus_practice === 1 ? ' active' : '')}
+                    <button
+                      type="button"
+                      className={'focus-btn' + (detail.is_focus_practice === 1 ? ' active' : '')}
                       style={{ marginTop: 0 }}
                       onClick={async () => {
                         const isFocus = detail.is_focus_practice === 1;
@@ -6984,14 +7576,44 @@ export default function App() {
                           // 错误已由 toggleFocusPractice 设置到 focusError
                         }
                       }}
-                      title={detail.is_focus_practice === 1 ? '取消重点练标识' : `将该题加入重点练（每学科最多 ${focusMaxPerSubject} 道）`}>
+                      title={detail.is_focus_practice === 1 ? '取消重点练标识' : `将该题加入重点练（每学科最多 ${focusMaxPerSubject} 道）`}
+                    >
                       {detail.is_focus_practice === 1 ? '⭐ 取消重点练' : '⚡ 设为重点练'}
                     </button>
-                    <button className="del-btn" onClick={openDeleteConfirm}>
+                    <button
+                      type="button"
+                      className="save-btn secondary similar-detail-btn"
+                      style={{ marginTop: 0 }}
+                      onClick={openSimilarFromDetail}
+                      disabled={detailSaving}
+                      title="根据当前题目的题干和知识点，在错题库中查找相同 / 变体 / 类似的题（自动排除本题）"
+                    >
+                      🔍 找相似
+                    </button>
+                    <button
+                      type="button"
+                      className="save-btn secondary"
+                      style={{ marginTop: 0 }}
+                      onClick={reanalyzeDetail}
+                      disabled={detailAnalyzing || detailSaving}
+                      title="调用 AI 重新识别题目，标签将与已有标签合并，解题思路将被更新"
+                    >
+                      {detailAnalyzing ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
+                      {detailAnalyzing ? 'AI 分析中…' : 'AI 重新分析'}
+                    </button>
+                    <button type="button" className="del-btn" onClick={openDeleteConfirm}>
                       <Trash2 size={14} /> 删除
                     </button>
+                    <button
+                      type="button"
+                      className="save-btn primary-save"
+                      style={{ marginTop: 0 }}
+                      onClick={saveDetail}
+                      disabled={detailSaving || !detailDirty}
+                    >
+                      {detailSaving ? '保存中…' : '保存修改'}
+                    </button>
                   </div>
-                  {focusError && <div className="save-msg error" style={{ marginTop: 8 }}>{focusError}</div>}
                 </div>
               </div>
             </div>
