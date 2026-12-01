@@ -8,7 +8,7 @@
 
 const CIRCLED_NUM_RE = /[\u2460-\u2469]/g; // ①..⑩
 const PARENS_SUBQ_RE =
-  /^[（(]\s*(\d+)\s*[）)]\s*(?:(i{1,3}|iv|v|I{1,3}|IV|V)(?=[\s：:.、,，]|$))?\s*(?:[：:.、]\s*)?(.*)$/;
+  /^[（(]\s*(\d+)\s*[）)]\s*(?:(i{1,3}|iv|v|I{1,3}|IV|V)(?=[\s：:.、,，]|$)|([\u2460-\u2469]))?\s*(?:[：:.、]\s*)?(.*)$/;
 const CN_SUBQ_RE = /^(第\s*[（(]?\s*[一二三四五六七八九十\d]+\s*[）)]?\s*问)\s*(?:[：:.、]\s*)?(.*)$/;
 
 const IDEA_LINE_RE =
@@ -155,10 +155,18 @@ function matchSubQuestionHeader(line) {
   if (mParen) {
     const num = mParen[1];
     const roman = mParen[2] || '';
-    const rest = (mParen[3] || '').trim();
+    const circled = mParen[3] || '';
+    const rest = (mParen[4] || '').trim();
+    // 若同一行在 (1) ① 之后还紧跟 ② 等多个圈号，说明是 "(1)" 下的同行内嵌步骤而非 "(1)①" 子问标题
+    if (circled && /[\u2460-\u2469]/.test(rest)) {
+      const restWithCircled = line.replace(/^[（(]\s*\d+\s*[）)]\s*/, '').trim();
+      if (/^[=+\-*/×÷^<>]/.test(restWithCircled)) return null;
+      return { label: `(${num})`, rest: restWithCircled };
+    }
+    const sub = roman || circled;
     // 排除像 "(2) + 3 = 5" 这类数学算式开头
     if (/^[=+\-*/×÷^<>]/.test(rest)) return null;
-    return { label: `(${num})${roman}`, rest };
+    return { label: `(${num})${sub}`, rest };
   }
   return null;
 }
@@ -197,6 +205,17 @@ export function splitSummarySections(rawText) {
         prevBlank = false;
         continue;
       }
+    }
+
+    if (
+      currentLabel &&
+      /^\(\d+\)$/.test(currentLabel) &&
+      currentLines.every((l) => !l.trim()) &&
+      /^[\u2460-\u2469]$/.test(line)
+    ) {
+      currentLabel = `${currentLabel}${line}`;
+      prevBlank = false;
+      continue;
     }
 
     currentLines.push(lines[i]);

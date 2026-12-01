@@ -147,3 +147,54 @@ test('expandInlineCircledSteps leaves already line-separated circled steps uncha
   const s = '① 第一步\n② 第二步';
   assert.equal(expandInlineCircledSteps(s), s);
 });
+
+test('parses (1) ① / (1) ② and compact (1)① sub-question headers cleanly', () => {
+  const raw = [
+    '(1) ①',
+    '思路：先求垂足 P。',
+    '1. **求垂足**：得 P=(1,0)。',
+    '结论：H 的坐标为 (-2,0)。',
+    '',
+    '(1) ②',
+    '思路：再求中心 P。',
+    '1. **求距离**：距离为 1。',
+    '结论：点 A 到直线 l 的距离为 1。',
+    '',
+    '(2)',
+    '思路：设动点坐标。',
+    '1. **列轨迹**：写出关系。',
+    '结论：范围是 (-9, √2]。',
+  ].join('\n');
+
+  const parsed = parseSummary(raw);
+  assert.equal(parsed.hasMultipleQuestions, true);
+  assert.deepEqual(
+    parsed.sections.map((s) => s.label),
+    ['(1)①', '(1)②', '(2)']
+  );
+  assert.ok(!parsed.sections[0].blocks.some((b) => b.text === '①'));
+  assert.ok(!parsed.sections[1].blocks.some((b) => b.text === '②'));
+
+  const compact = splitSummarySections('(1)①先求垂足。\n结论：P=(1,0)。');
+  assert.equal(compact.length, 1);
+  assert.equal(compact[0].label, '(1)①');
+  assert.equal(compact[0].body, '先求垂足。\n结论：P=(1,0)。');
+});
+
+test('merges cross-line (1) followed by standalone ① into (1)① badge', () => {
+  const raw = '(1)\n①\n思路：由对称性求解。\n结论：x=1。\n\n(1)\n②\n思路：同理可得。\n结论：y=2。';
+  const parsed = parseSummary(raw);
+  assert.deepEqual(
+    parsed.sections.map((s) => s.label),
+    ['(1)①', '(1)②']
+  );
+  assert.equal(parsed.sections[0].blocks[0].type, 'idea');
+  assert.equal(parsed.sections[1].blocks[0].type, 'idea');
+});
+
+test('does not misparse (1) in ... as (1)i sub-question header', () => {
+  const secs = splitSummarySections('(1) in this case x=1.');
+  assert.equal(secs.length, 1);
+  assert.equal(secs[0].label, '(1)');
+  assert.equal(secs[0].body, 'in this case x=1.');
+});

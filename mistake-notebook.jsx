@@ -1062,6 +1062,96 @@ const CSS = `
   border: 1.5px dashed var(--grid); border-radius: 10px;
   background: rgba(255, 255, 255, 0.72);
 }
+.mnb .analyze-overlay.analyze-workspace {
+  margin-top: 12px; padding: 0;
+  border: 1.5px solid var(--ink); border-radius: 10px;
+  background: var(--card);
+  display: flex; flex-direction: column;
+  height: clamp(540px, calc(100vh - 235px), 880px);
+  overflow: hidden;
+  box-shadow: 0 4px 16px var(--shadow);
+}
+.mnb .analyze-workspace .detail-header-close {
+  position: static; flex-shrink: 0;
+  width: 28px; height: 28px;
+}
+.mnb .analyze-filename {
+  max-width: 240px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mnb .detail-header-main input.analyze-title-input {
+  border-bottom: 1.5px solid var(--grid);
+}
+.mnb .detail-header-main input.analyze-title-input:focus {
+  border-bottom-color: var(--accent-2);
+}
+.mnb .detail-header-main input.analyze-title-input::placeholder {
+  color: var(--pencil); font-weight: 400; font-family: "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 14px;
+}
+.mnb .analyze-workspace .detail-img-card img {
+  max-height: 44vh; cursor: zoom-in;
+}
+.mnb .analyze-difficulty-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.mnb .analyze-difficulty-val {
+  font-size: 12px; color: var(--ink-soft);
+  font-family: ui-monospace, "SF Mono", Consolas, monospace;
+}
+.mnb .analyze-summary-textarea {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1.5px solid rgba(110, 168, 254, 0.45);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13.5px; line-height: 1.7; color: var(--ink);
+  resize: vertical;
+}
+.mnb .analyze-summary-textarea:focus {
+  border-color: #4a7fd4;
+}
+.mnb .analyze-workspace .detail-collapsible-body textarea {
+  width: 100%;
+  background: var(--paper); border: 1.5px solid var(--grid); border-radius: 8px;
+  padding: 10px 12px; font-size: 13.5px; line-height: 1.65;
+}
+.mnb .analyze-workspace .detail-collapsible-body textarea:focus {
+  border-color: var(--accent-2);
+}
+.mnb .analyze-workspace .detail-footer-actions .save-btn {
+  margin-top: 0;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.mnb .analyze-footer-hint {
+  font-size: 12px; color: var(--pencil);
+}
+.mnb .analyze-overlay.analyze-pending {
+  max-width: 760px; margin: 14px auto 0; padding: 0;
+  border: 1.5px solid var(--grid); border-radius: 10px;
+  background: var(--card); overflow: hidden;
+  box-shadow: 0 4px 14px var(--shadow);
+}
+.mnb .analyze-pending .detail-header-close {
+  position: static; flex-shrink: 0;
+  width: 28px; height: 28px;
+}
+.mnb .analyze-pending-body {
+  padding: 18px 20px;
+  display: flex; flex-direction: column; gap: 14px; align-items: center;
+}
+.mnb .analyze-pending-body .detail-img-card {
+  width: 100%;
+}
+.mnb .analyze-pending-body .detail-img-card img {
+  max-height: 52vh; cursor: zoom-in;
+}
+.mnb .analyze-pending-actions {
+  display: flex; align-items: center; justify-content: center;
+  gap: 10px; flex-wrap: wrap; width: 100%;
+}
+.mnb .analyze-pending-actions .analyze-btn {
+  width: auto; min-width: 168px;
+}
 .mnb .analyze-img {
   width: 88%; max-height: 640px; object-fit: contain;
   display: block; margin: 0 auto 14px;
@@ -1074,6 +1164,9 @@ const CSS = `
   font-weight: 700; font-size: 14px; cursor: pointer;
   display: flex; align-items: center; justify-content: center; gap: 8px;
   transition: opacity .15s;
+}
+.mnb .analyze-btn.secondary {
+  background: var(--paper); color: var(--ink);
 }
 .mnb .analyze-btn:hover { opacity: 0.85; }
 .mnb .analyze-btn:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -1229,7 +1322,8 @@ const CSS = `
   display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px;
 }
 .mnb .detail-tags .tag-pill { max-width: 100%; overflow-wrap: anywhere; }
-.mnb .modal.detail-modal .detail-tags .tag-pill {
+.mnb .modal.detail-modal .detail-tags .tag-pill,
+.mnb .analyze-workspace .detail-tags .tag-pill {
   background: rgba(74, 127, 212, 0.09);
   border: 1px solid rgba(74, 127, 212, 0.28);
   color: #1b3f7a;
@@ -1237,8 +1331,10 @@ const CSS = `
   font-size: 12px;
   padding: 3px 9px;
 }
-.mnb .modal.detail-modal .detail-tags .tag-pill button { color: #4a7fd4; }
-.mnb .modal.detail-modal .detail-tags .tag-pill .tag-edit-input { color: #1b3f7a; }
+.mnb .modal.detail-modal .detail-tags .tag-pill button,
+.mnb .analyze-workspace .detail-tags .tag-pill button { color: #4a7fd4; }
+.mnb .modal.detail-modal .detail-tags .tag-pill .tag-edit-input,
+.mnb .analyze-workspace .detail-tags .tag-pill .tag-edit-input { color: #1b3f7a; }
 .mnb .detail-status-row {
   display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px;
 }
@@ -1253,7 +1349,8 @@ const CSS = `
 .mnb .detail-status-metric {
   display: flex; align-items: center; gap: 8px;
 }
-.mnb .modal.detail-modal .ai-sum-card {
+.mnb .modal.detail-modal .ai-sum-card,
+.mnb .analyze-workspace .ai-sum-card {
   margin-bottom: 0;
   border-radius: 10px;
 }
@@ -1332,6 +1429,7 @@ const CSS = `
 }
 @media (max-width: 1099px) {
   .mnb .modal.detail-modal { height: auto; max-height: 90vh; overflow-y: auto; }
+  .mnb .analyze-overlay.analyze-workspace { height: auto; overflow: visible; }
   .mnb .detail-header { flex-wrap: wrap; padding: 12px 16px; }
   .mnb .detail-header-meta { width: 100%; justify-content: space-between; }
   .mnb .detail-body { overflow: visible; padding: 14px 16px; }
@@ -1400,8 +1498,14 @@ const CSS = `
   background: rgba(110, 168, 254, 0.06);
 }
 .mnb .ai-sum-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   margin-bottom: 10px;
+}
+.mnb .ai-sum-head-left {
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.mnb .ai-sum-head-right {
+  display: inline-flex; align-items: center; gap: 8px; margin-left: auto;
 }
 .mnb .ai-sum-head .ai-badge { margin-right: 0; }
 .mnb .ai-sum-count {
@@ -3410,6 +3514,7 @@ const AiSummaryView = React.memo(function AiSummaryView({
   maxCollapsedHeight = 520,
   resetKey = '',
   showHeader = true,
+  headerRight = null,
 }) {
   const parsed = useMemo(() => parseSummary(summary || ''), [summary]);
   const [expanded, setExpanded] = useState(false);
@@ -3446,10 +3551,13 @@ const AiSummaryView = React.memo(function AiSummaryView({
     <div className={'ai-sum-card' + (!showHeader ? ' compact' : '')}>
       {showHeader && (
         <div className="ai-sum-head">
-          <span className="ai-badge">AI 思路</span>
-          {parsed.sections.length > 1 && (
-            <span className="ai-sum-count">共 {parsed.sections.length} 问</span>
-          )}
+          <div className="ai-sum-head-left">
+            <span className="ai-badge">AI 思路</span>
+            {parsed.sections.length > 1 && (
+              <span className="ai-sum-count">共 {parsed.sections.length} 问</span>
+            )}
+          </div>
+          {headerRight && <div className="ai-sum-head-right">{headerRight}</div>}
         </div>
       )}
       <div
@@ -4394,6 +4502,8 @@ export default function App() {
   const [analysisError, setAnalysisError] = useState(null);
   const [draft, setDraft] = useState(null);
   const [scanSummaryMode, setScanSummaryMode] = useState('preview'); // 'preview' | 'edit'
+  const [scanContentExpanded, setScanContentExpanded] = useState(false);
+  const [scanContentMode, setScanContentMode] = useState('preview'); // 'preview' | 'edit'
   const [tagInput, setTagInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState('');
@@ -5098,6 +5208,8 @@ export default function App() {
     analyzeAbortRef.current = controller;
     setAnalyzingFile(filePath);
     setDraft(null);
+    setScanContentExpanded(false);
+    setScanContentMode('preview');
     setAnalysisError(null);
     setSaveMsg('');
     setAnalyzing(true);
@@ -5156,6 +5268,8 @@ export default function App() {
     }
     setAnalyzingFile(null);
     setDraft(null);
+    setScanContentExpanded(false);
+    setScanContentMode('preview');
     setAnalysisError(null);
     setSaveMsg('');
     setAnalyzing(false);
@@ -5220,6 +5334,8 @@ export default function App() {
       setTimeout(() => {
         setAnalyzingFile(null);
         setDraft(null);
+        setScanContentExpanded(false);
+        setScanContentMode('preview');
         setSaveMsg('');
       }, 600);
     } catch (e) {
@@ -6652,127 +6768,331 @@ export default function App() {
             {scanError && <div className="error-msg"><AlertCircle size={13} /> {scanError}</div>}
 
             {/* Analyzing overlay */}
-            {analyzingFile && (
-              <div className="analyze-overlay">
-                <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-                  <div style={{ flex: '1 1 640px', minWidth: 320 }}>
-                    <img className="analyze-img" src={API.imageUrl(analyzingFile)} alt="分析中"
-                      onClick={() => setScanPreviewImage(analyzingFile)}
-                      title="点击查看大图（可滚轮缩放）" />
-                    {!draft && (
-                      <button className="analyze-btn" onClick={() => startAnalyze(analyzingFile)} disabled={analyzing}>
-                        {analyzing ? <Loader2 size={16} className="spin" /> : <Sparkles size={16} />}
-                        {analyzing ? 'AI 分析中…' : 'AI 分析知识点'}
-                      </button>
-                    )}
-                    {!draft && analyzing && (
-                      <button className="analyze-btn"
-                        style={{ background: 'var(--paper)', color: 'var(--ink)', marginTop: 8 }}
-                        onClick={cancelAnalyze}>
-                        取消分析
-                      </button>
-                    )}
-                    {analysisError && <div className="error-msg"><AlertCircle size={13} /> {analysisError}</div>}
-                    {draft && (
-                      <button className="analyze-btn"
-                        style={{ background: 'var(--paper)', color: 'var(--ink)', marginTop: 8 }}
-                        onClick={() => startAnalyze(analyzingFile)} disabled={analyzing}>
-                        {analyzing ? <Loader2 size={16} className="spin" /> : <Sparkles size={16} />}重新分析
-                      </button>
-                    )}
-                  </div>
-                  {draft && (
-                    <div style={{ flex: '1 1 280px' }}>
-                      <div className="field">
-                        <label className="field-label field-label-hl hl-title">📝 题目标题</label>
-                        <input type="text" value={draft.title}
-                          onChange={(e) => setDraft({ ...draft, title: e.target.value })}
-                          placeholder="例如：相似三角形与中位线综合题" />
+            {analyzingFile && (() => {
+              const scanSubj = getScanFileSubject(analyzingFile) || activeSubject || '未分类';
+              const scanFileName = analyzingFile.split(/[\\/]/).pop() || analyzingFile;
+              const scanKp = kpCache[scanSubj] || { standard: [], existing: [] };
+              const summaryModeToggle = (
+                <div className="scope-toggle">
+                  <button
+                    type="button"
+                    className={'scope-btn' + (scanSummaryMode === 'preview' ? ' active' : '')}
+                    onClick={() => setScanSummaryMode('preview')}
+                  >
+                    排版预览
+                  </button>
+                  <button
+                    type="button"
+                    className={'scope-btn' + (scanSummaryMode === 'edit' ? ' active' : '')}
+                    onClick={() => setScanSummaryMode('edit')}
+                  >
+                    编辑原文
+                  </button>
+                </div>
+              );
+
+              if (!draft) {
+                return (
+                  <div className="analyze-overlay analyze-pending">
+                    <div className="detail-header">
+                      <div className="detail-header-main">
+                        <span className="detail-subject-badge">{scanSubj}</span>
+                        <span className="detail-card-title">
+                          {analyzing ? '正在 AI 分析错题…' : '准备分析错题'}
+                        </span>
                       </div>
-                      <div className="field">
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
-                          <label className="field-label field-label-ai" style={{ marginBottom: 0 }}>💡 AI 解题思路</label>
-                          <div className="scope-toggle">
-                            <button
-                              type="button"
-                              className={'scope-btn' + (scanSummaryMode === 'preview' ? ' active' : '')}
-                              onClick={() => setScanSummaryMode('preview')}
-                            >
-                              排版预览
-                            </button>
-                            <button
-                              type="button"
-                              className={'scope-btn' + (scanSummaryMode === 'edit' ? ' active' : '')}
-                              onClick={() => setScanSummaryMode('edit')}
-                            >
-                              编辑原文
-                            </button>
+                      <div className="detail-header-meta">
+                        <span className="detail-meta-chip analyze-filename" title={scanFileName}>
+                          {scanFileName}
+                        </span>
+                        <button
+                          type="button"
+                          className="modal-close detail-header-close"
+                          onClick={cancelAnalyze}
+                          title="返回列表"
+                        >
+                          <X size={15} />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="analyze-pending-body">
+                      <div className="detail-img-card">
+                        <img
+                          src={API.imageUrl(analyzingFile)}
+                          alt="分析中"
+                          onClick={() => setScanPreviewImage(analyzingFile)}
+                          title="点击查看大图（可滚轮缩放）"
+                        />
+                        <span className="detail-img-zoom-hint">点击查看大图</span>
+                      </div>
+                      {analysisError && (
+                        <div className="error-msg" style={{ marginTop: 0 }}>
+                          <AlertCircle size={13} /> {analysisError}
+                        </div>
+                      )}
+                      <div className="analyze-pending-actions">
+                        <button
+                          type="button"
+                          className="analyze-btn"
+                          onClick={() => startAnalyze(analyzingFile)}
+                          disabled={analyzing}
+                        >
+                          {analyzing ? <Loader2 size={16} className="spin" /> : <Sparkles size={16} />}
+                          {analyzing ? 'AI 分析中…' : 'AI 分析知识点'}
+                        </button>
+                        {analyzing && (
+                          <button
+                            type="button"
+                            className="analyze-btn secondary"
+                            onClick={cancelAnalyze}
+                          >
+                            取消分析
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+                <div className="analyze-overlay analyze-workspace">
+                  {/* 顶栏：学科徽标 + 题目标题输入 + 文件名 + 返回关闭 */}
+                  <div className="detail-header">
+                    <div className="detail-header-main">
+                      <span className="detail-subject-badge">{scanSubj}</span>
+                      <input
+                        type="text"
+                        className="detail-title analyze-title-input"
+                        value={draft.title}
+                        onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+                        placeholder="输入题目标题，例如：相似三角形与中位线综合题"
+                      />
+                    </div>
+                    <div className="detail-header-meta">
+                      <span className="detail-meta-chip analyze-filename" title={scanFileName}>
+                        {scanFileName}
+                      </span>
+                      <button
+                        type="button"
+                        className="modal-close detail-header-close"
+                        onClick={cancelAnalyze}
+                        title="返回列表"
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 双栏独立滚动主体 */}
+                  <div className="detail-body">
+                    <div className="detail-layout">
+                      {/* 左栏：原题图 + 知识点标签（水平流式） + 难度评分 */}
+                      <div className="detail-visual">
+                        <div className="detail-img-card">
+                          <img
+                            src={API.imageUrl(analyzingFile)}
+                            alt="原题图片"
+                            onClick={() => setScanPreviewImage(analyzingFile)}
+                            title="点击查看大图（可滚轮缩放）"
+                          />
+                          <span className="detail-img-zoom-hint">点击查看大图</span>
+                        </div>
+
+                        <div className="detail-card detail-tags">
+                          <div className="detail-card-head">
+                            <span className="detail-card-title">🏷️ 知识点标签</span>
+                            <span className="detail-card-meta">
+                              {draft.tags.length} 个 · 双击编辑
+                            </span>
+                          </div>
+                          <div className="tag-flow">
+                            {draft.tags.map((t) => (
+                              <TagPill key={t} tag={t} onDelete={removeTag} onEdit={editTag} />
+                            ))}
+                            {draft.tags.length === 0 && (
+                              <span style={{ fontSize: 12.5, color: 'var(--pencil)' }}>
+                                还没有标签，请在下方搜索或添加
+                              </span>
+                            )}
+                          </div>
+                          <TagAutocompleteInput
+                            value={tagInput}
+                            onChange={setTagInput}
+                            onSelect={addTagValue}
+                            standardPoints={scanKp.standard}
+                            existingTags={scanKp.existing}
+                            excludeTags={draft.tags}
+                            placeholder="搜索标准考点 / 拼音，或输入新标签…"
+                          />
+                        </div>
+
+                        <div className="detail-card">
+                          <div className="analyze-difficulty-row">
+                            <span className="detail-card-title">⭐ 难度评分</span>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+                              <StarRating
+                                value={draft.difficulty}
+                                onChange={(v) => setDraft({ ...draft, difficulty: v })}
+                              />
+                              <span className="analyze-difficulty-val">
+                                {draft.difficulty || 3} / 5 星
+                              </span>
+                            </div>
                           </div>
                         </div>
+                      </div>
+
+                      {/* 右栏：AI 解题思路（全量展示/编辑） + 默认折叠的 AI 提取题目内容 */}
+                      <div className="detail-content">
                         {scanSummaryMode === 'preview' && (draft.summary || '').trim() ? (
                           <AiSummaryView
                             summary={draft.summary}
                             collapsible={false}
-                            showHeader={false}
+                            showHeader={true}
+                            headerRight={summaryModeToggle}
                             resetKey={analyzingFile || ''}
                           />
                         ) : (
-                          <textarea rows={8} value={draft.summary}
-                            onChange={(e) => setDraft({ ...draft, summary: e.target.value })}
-                            placeholder="AI 解题思路，支持按「思路 / 1. 2. 3. / 结论」分段编写或微调" />
-                        )}
-                      </div>
-                      <div className="field">
-                        <label className="field-label field-label-ai">✨ AI 提取题目内容</label>
-                        <textarea rows={6} value={draft.content}
-                          onChange={(e) => setDraft({ ...draft, content: e.target.value })}
-                          placeholder="AI 从图片中提取的题目内容，可手动修正" />
-                      </div>
-                      <div className="field">
-                        <label className="field-label field-label-hl hl-difficulty">⭐ 难度评分</label>
-                        <StarRating value={draft.difficulty} onChange={(v) => setDraft({ ...draft, difficulty: v })} />
-                      </div>
-                      <div className="field">
-                        <label className="field-label field-label-hl hl-tags">🏷️ 知识点标签（双击编辑，点击 × 删除）</label>
-                        <div className="tag-list-vertical">
-                          {draft.tags.map((t) => (
-                            <div key={t} className="tag-row">
-                              <TagPill tag={t} onDelete={removeTag} onEdit={editTag} />
+                          <div className="ai-sum-card">
+                            <div className="ai-sum-head">
+                              <div className="ai-sum-head-left">
+                                <span className="ai-badge">AI 思路</span>
+                              </div>
+                              <div className="ai-sum-head-right">{summaryModeToggle}</div>
                             </div>
-                          ))}
-                          {draft.tags.length === 0 && (
-                            <span style={{ fontSize: 12.5, color: 'var(--ink-soft)' }}>还没有标签</span>
+                            <textarea
+                              className="analyze-summary-textarea"
+                              rows={10}
+                              value={draft.summary}
+                              onChange={(e) => setDraft({ ...draft, summary: e.target.value })}
+                              placeholder="AI 解题思路，支持按「思路 / 1. 2. 3. / 结论」分段编写或微调"
+                            />
+                          </div>
+                        )}
+
+                        <div className="detail-collapsible-card">
+                          <div
+                            className="detail-collapsible-head"
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => setScanContentExpanded((v) => !v)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setScanContentExpanded((v) => !v);
+                              }
+                            }}
+                          >
+                            <span className="detail-card-title">
+                              <ChevronDown
+                                size={14}
+                                className={'detail-collapsible-chevron' + (scanContentExpanded ? '' : ' collapsed')}
+                              />
+                              <Sparkles size={13} color="#4a7fd4" />
+                              AI 提取题目内容
+                              {!scanContentExpanded && (
+                                <span className="detail-collapsible-hint">点击展开查看 / 修正 OCR 题干</span>
+                              )}
+                            </span>
+                            {scanContentExpanded && (
+                              <div className="scope-toggle" onClick={(e) => e.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  className={'scope-btn' + (scanContentMode === 'preview' ? ' active' : '')}
+                                  onClick={() => setScanContentMode('preview')}
+                                >
+                                  排版预览
+                                </button>
+                                <button
+                                  type="button"
+                                  className={'scope-btn' + (scanContentMode === 'edit' ? ' active' : '')}
+                                  onClick={() => setScanContentMode('edit')}
+                                >
+                                  编辑原文
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          {scanContentExpanded && (
+                            <div className="detail-collapsible-body">
+                              {scanContentMode === 'preview' ? (
+                                (draft.content || '').trim() ? (
+                                  <div className="detail-ocr-preview">
+                                    <AiSummaryMarkdown text={draft.content} />
+                                  </div>
+                                ) : (
+                                  <div style={{ fontSize: 13, color: 'var(--pencil)' }}>
+                                    暂无提取内容，可切换到「编辑原文」补充题干
+                                  </div>
+                                )
+                              ) : (
+                                <textarea
+                                  rows={7}
+                                  value={draft.content}
+                                  onChange={(e) => setDraft({ ...draft, content: e.target.value })}
+                                  placeholder="AI 从图片中提取的题目内容，可手动修正"
+                                />
+                              )}
+                            </div>
                           )}
                         </div>
-                        {(() => {
-                          const scanSubj = getScanFileSubject(analyzingFile) || activeSubject;
-                          const scanKp = kpCache[scanSubj] || { standard: [], existing: [] };
-                          return (
-                            <TagAutocompleteInput
-                              value={tagInput}
-                              onChange={setTagInput}
-                              onSelect={addTagValue}
-                              standardPoints={scanKp.standard}
-                              existingTags={scanKp.existing}
-                              excludeTags={draft.tags}
-                              placeholder="搜索标准考点 / 拼音，或输入新标签…"
-                            />
-                          );
-                        })()}
                       </div>
-                      <button className="save-btn" onClick={saveIndex} disabled={saving}>
-                        {saving ? '保存中…' : '保存索引'}
-                      </button>
-                      <button className="save-btn secondary" style={{ marginLeft: 8 }}
-                        onClick={cancelAnalyze}>
-                        {analyzing ? '取消分析' : '取消'}
-                      </button>
-                      {saveMsg && <div className="save-msg">{saveMsg}</div>}
                     </div>
-                  )}
+                  </div>
+
+                  {/* 底栏：状态提示 + 重新分析 / 取消 / 保存索引 */}
+                  <div className="detail-footer">
+                    <div className="detail-footer-bar">
+                      <div className="detail-footer-status">
+                        {analysisError ? (
+                          <span className="error-msg" style={{ marginTop: 0 }}>
+                            <AlertCircle size={13} /> {analysisError}
+                          </span>
+                        ) : saveMsg ? (
+                          <span
+                            className={'save-msg' + (saveMsg.includes('失败') ? ' error' : '')}
+                            style={{ marginTop: 0 }}
+                          >
+                            {saveMsg}
+                          </span>
+                        ) : (
+                          <span className="analyze-footer-hint">
+                            核对标题、知识点与解题思路后点击保存入库
+                          </span>
+                        )}
+                      </div>
+                      <div className="detail-footer-actions">
+                        <button
+                          type="button"
+                          className="save-btn secondary"
+                          onClick={() => startAnalyze(analyzingFile)}
+                          disabled={analyzing || saving}
+                        >
+                          {analyzing ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
+                          {analyzing ? '分析中…' : '重新分析'}
+                        </button>
+                        <button
+                          type="button"
+                          className="save-btn secondary"
+                          onClick={cancelAnalyze}
+                        >
+                          {analyzing ? '取消分析' : '取消'}
+                        </button>
+                        <button
+                          type="button"
+                          className="save-btn primary-save"
+                          onClick={saveIndex}
+                          disabled={saving || analyzing}
+                        >
+                          {saving ? '保存中…' : '保存索引'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Empty / No scan */}
             {!scanData && !scanning && !analyzingFile && imageDir && (
