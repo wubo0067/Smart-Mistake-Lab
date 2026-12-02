@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
-import { X, Plus, Search, Loader2, Sparkles, Trash2, BookOpen, AlertCircle, RefreshCw, FolderOpen, Settings, Edit3, Check, ChevronLeft, ChevronRight, ChevronDown, Target, History, ZoomIn, ZoomOut, Maximize, Maximize2, Minimize2, RotateCcw, RotateCw, Send, Square, MessageSquare, Upload, Activity, FileText, Link2, Images } from 'lucide-react';
+import { X, Plus, Search, Loader2, Sparkles, Trash2, BookOpen, AlertCircle, RefreshCw, FolderOpen, Settings, Edit3, Check, ChevronLeft, ChevronRight, ChevronDown, Target, History, ZoomIn, ZoomOut, Maximize, Maximize2, Minimize2, RotateCcw, RotateCw, Send, Square, MessageSquare, Upload, Activity, FileText, Link2, Images, Bold, Highlighter, Eraser } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -18,9 +18,21 @@ import {
   shouldInlineHeaderNav,
   computePreviewFitScale,
   computeFloatingLeftOffset,
+  clampDetailModalOffset,
+  computeDraggedModalOffset,
   loadSavedDetailLayout,
   saveDetailLayout,
 } from './src/utils/detailLayout.js';
+import {
+  SOLUTION_DEFAULT_COLOR,
+  SOLUTION_HIGHLIGHT_BG,
+  SOLUTION_TEXT_COLORS,
+  normalizeColorHex,
+  sanitizeSolutionHtml,
+  solutionHtmlToPlainText,
+  getInitialSolutionHtml,
+  serializeSolutionPayload,
+} from './src/utils/solutionRichText.js';
 
 function formatTime(ts) {
   if (!ts) return '';
@@ -1440,6 +1452,78 @@ const CSS = `
   min-height: var(--detail-solution-min-h, 130px);
 }
 .mnb .detail-solution-card textarea:focus { border-color: var(--accent-2); }
+.mnb .solution-editor-wrap {
+  display: flex; flex-direction: column;
+}
+.mnb .solution-toolbar {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 6px 8px;
+  background: rgba(245, 243, 236, 0.72);
+  border: 1.5px solid var(--grid);
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+}
+.mnb .solution-tool-btn {
+  width: 26px; height: 26px; padding: 0;
+  border: 1px solid transparent; border-radius: 6px;
+  background: transparent; color: var(--ink-soft);
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; transition: background .12s, border-color .12s, color .12s;
+}
+.mnb .solution-tool-btn:hover {
+  background: rgba(255, 255, 255, 0.9);
+  border-color: var(--grid);
+  color: var(--ink);
+}
+.mnb .solution-tool-btn.active {
+  background: rgba(76, 154, 142, 0.16);
+  border-color: rgba(76, 154, 142, 0.45);
+  color: var(--accent-2-ink);
+}
+.mnb .solution-tool-btn.highlight.active {
+  background: #FFF0A8;
+  border-color: #E3B341;
+  color: #6B5314;
+}
+.mnb .solution-tool-sep {
+  width: 1px; height: 16px; background: var(--grid); margin: 0 2px;
+}
+.mnb .solution-color-dot {
+  width: 18px; height: 18px; padding: 0; border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 0 1px rgba(37, 54, 84, 0.22);
+  cursor: pointer; transition: transform .12s, box-shadow .12s;
+}
+.mnb .solution-color-dot:hover {
+  transform: scale(1.12);
+}
+.mnb .solution-color-dot.active {
+  transform: scale(1.14);
+  box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px var(--accent-2);
+}
+.mnb .solution-rich-editor {
+  min-height: var(--detail-solution-min-h, 130px);
+  max-height: 360px; overflow-y: auto;
+  padding: 10px 12px;
+  background: var(--paper);
+  border: 1.5px solid var(--grid);
+  border-radius: 0 0 8px 8px;
+  font-size: 13.5px; line-height: 1.7; color: var(--ink);
+  outline: none; white-space: pre-wrap; word-break: break-word;
+}
+.mnb .solution-rich-editor:focus {
+  border-color: var(--accent-2);
+}
+.mnb .solution-rich-editor[data-empty="true"]::before {
+  content: attr(data-placeholder);
+  color: var(--pencil);
+  pointer-events: none;
+}
+.mnb .solution-rich-editor b,
+.mnb .solution-rich-editor strong { font-weight: 700; }
+.mnb .solution-rich-editor mark {
+  border-radius: 3px; padding: 0 2px; color: inherit;
+}
 .mnb .detail-collapsible-card {
   background: rgba(255, 255, 255, 0.65);
   border: 1.5px solid var(--grid);
@@ -1538,6 +1622,12 @@ const CSS = `
   padding: 3px 9px; border-radius: 999px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
 }
+.mnb .modal.detail-modal:not(.maximized) .detail-header { cursor: grab; }
+.mnb .modal.detail-modal.moving .detail-header { cursor: grabbing; }
+.mnb .modal.detail-modal .detail-header button,
+.mnb .modal.detail-modal .detail-header .detail-inline-nav,
+.mnb .modal.detail-modal .detail-header h2.detail-title { cursor: pointer; }
+.mnb .modal.detail-modal .detail-header input.detail-title { cursor: text; }
 @media (max-width: 1099px) {
   .mnb .modal.detail-modal {
     width: min(94vw, 100%) !important;
@@ -1545,6 +1635,8 @@ const CSS = `
     max-height: 90vh;
     overflow-y: auto;
   }
+  .mnb .modal.detail-modal .detail-header,
+  .mnb .modal.detail-modal:not(.maximized) .detail-header { cursor: default; }
   .mnb .analyze-overlay.analyze-workspace { height: auto; overflow: visible; }
   .mnb .detail-header { flex-wrap: wrap; padding: 12px 16px; }
   .mnb .detail-header-meta { width: 100%; justify-content: space-between; }
@@ -3828,6 +3920,240 @@ const AiSummaryView = React.memo(function AiSummaryView({
   );
 });
 
+const SolutionRichEditor = React.memo(function SolutionRichEditor({
+  problemKey,
+  initialHtml,
+  onContentChange,
+  onBlurSave,
+  onPasteImage,
+  placeholder,
+}) {
+  const editorRef = useRef(null);
+  const onContentChangeRef = useRef(onContentChange);
+  onContentChangeRef.current = onContentChange;
+  const [isEmpty, setIsEmpty] = useState(() => !solutionHtmlToPlainText(initialHtml || '').trim());
+  const [activeBold, setActiveBold] = useState(false);
+  const [activeColor, setActiveColor] = useState(SOLUTION_DEFAULT_COLOR);
+  const [activeHighlight, setActiveHighlight] = useState(false);
+
+  // 仅在切换题目时同步初始富文本，避免每次敲字重置选区与中文输入法
+  useLayoutEffect(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    el.innerHTML = initialHtml || '';
+    setIsEmpty(!solutionHtmlToPlainText(initialHtml || '').trim());
+    setActiveBold(false);
+    setActiveColor(SOLUTION_DEFAULT_COLOR);
+    setActiveHighlight(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [problemKey]);
+
+  function refreshActiveFormat() {
+    const el = editorRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const anchor = sel.anchorNode;
+    if (!anchor || !el.contains(anchor)) return;
+    try {
+      setActiveBold(Boolean(document.queryCommandState('bold')));
+    } catch { /* ignore */ }
+    try {
+      const fc = normalizeColorHex(document.queryCommandValue('foreColor'));
+      setActiveColor(fc || SOLUTION_DEFAULT_COLOR);
+    } catch { /* ignore */ }
+    try {
+      const hc = normalizeColorHex(document.queryCommandValue('hiliteColor')) ||
+        normalizeColorHex(document.queryCommandValue('backColor'));
+      setActiveHighlight(hc === SOLUTION_HIGHLIGHT_BG);
+    } catch { /* ignore */ }
+  }
+
+  useEffect(() => {
+    const onSelectionChange = () => refreshActiveFormat();
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => document.removeEventListener('selectionchange', onSelectionChange);
+  }, []);
+
+  function syncFromDom() {
+    const el = editorRef.current;
+    if (!el) return;
+    const rawHtml = el.innerHTML;
+    const safeHtml = sanitizeSolutionHtml(rawHtml);
+    const plainText = solutionHtmlToPlainText(safeHtml || rawHtml).trimEnd();
+    const empty = !plainText.trim();
+    setIsEmpty(empty);
+    if (onContentChangeRef.current) {
+      onContentChangeRef.current({
+        text: empty ? '' : plainText,
+        html: empty ? '' : safeHtml,
+      });
+    }
+  }
+
+  function keepSelectionMouseDown(e) {
+    e.preventDefault();
+  }
+
+  function toggleBold() {
+    const el = editorRef.current;
+    if (!el) return;
+    el.focus();
+    try { document.execCommand('bold'); } catch { /* ignore */ }
+    syncFromDom();
+    refreshActiveFormat();
+  }
+
+  function applyColor(hex) {
+    const el = editorRef.current;
+    if (!el) return;
+    el.focus();
+    try { document.execCommand('styleWithCSS', false, true); } catch { /* ignore */ }
+    try { document.execCommand('foreColor', false, hex); } catch { /* ignore */ }
+    syncFromDom();
+    refreshActiveFormat();
+  }
+
+  function toggleHighlight() {
+    const el = editorRef.current;
+    if (!el) return;
+    el.focus();
+    try { document.execCommand('styleWithCSS', false, true); } catch { /* ignore */ }
+    const nextBg = activeHighlight ? 'transparent' : SOLUTION_HIGHLIGHT_BG;
+    let ok = false;
+    try { ok = document.execCommand('hiliteColor', false, nextBg); } catch { ok = false; }
+    if (!ok) {
+      try { document.execCommand('backColor', false, nextBg); } catch { /* ignore */ }
+    }
+    syncFromDom();
+    refreshActiveFormat();
+  }
+
+  function clearFormatting() {
+    const el = editorRef.current;
+    if (!el) return;
+    el.focus();
+    try { document.execCommand('removeFormat'); } catch { /* ignore */ }
+    try { document.execCommand('styleWithCSS', false, true); } catch { /* ignore */ }
+    try { document.execCommand('foreColor', false, SOLUTION_DEFAULT_COLOR); } catch { /* ignore */ }
+    try { document.execCommand('hiliteColor', false, 'transparent'); } catch { /* ignore */ }
+    syncFromDom();
+    refreshActiveFormat();
+  }
+
+  function handleKeyDown(e) {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'b') {
+      e.preventDefault();
+      toggleBold();
+    }
+  }
+
+  function handlePaste(e) {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imageItem = items.find((item) => item.type.startsWith('image/'));
+    if (imageItem) {
+      e.preventDefault();
+      const file = imageItem.getAsFile();
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => onPasteImage?.(reader.result, file.type.split('/')[1] || 'png');
+      reader.readAsDataURL(file);
+      return;
+    }
+
+    const plain = e.clipboardData?.getData('text/plain');
+    if (plain != null) {
+      e.preventDefault();
+      let inserted = false;
+      try { inserted = document.execCommand('insertText', false, plain); } catch { inserted = false; }
+      if (!inserted) {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0) {
+          const range = sel.getRangeAt(0);
+          range.deleteContents();
+          const textNode = document.createTextNode(plain);
+          range.insertNode(textNode);
+          range.setStartAfter(textNode);
+          range.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      }
+      syncFromDom();
+      refreshActiveFormat();
+    }
+  }
+
+  return (
+    <div className="solution-editor-wrap">
+      <div className="solution-toolbar" role="toolbar" aria-label="解答文本格式工具栏">
+        <button
+          type="button"
+          className={'solution-tool-btn' + (activeBold ? ' active' : '')}
+          onMouseDown={keepSelectionMouseDown}
+          onClick={toggleBold}
+          title="加粗（Ctrl+B）"
+          aria-label="加粗"
+        >
+          <Bold size={14} />
+        </button>
+        <span className="solution-tool-sep" />
+        {SOLUTION_TEXT_COLORS.map((c) => (
+          <button
+            key={c.key}
+            type="button"
+            className={'solution-color-dot' + (activeColor === c.hex ? ' active' : '')}
+            style={{ backgroundColor: c.hex }}
+            onMouseDown={keepSelectionMouseDown}
+            onClick={() => applyColor(c.hex)}
+            title={c.label}
+            aria-label={c.label}
+          />
+        ))}
+        <span className="solution-tool-sep" />
+        <button
+          type="button"
+          className={'solution-tool-btn highlight' + (activeHighlight ? ' active' : '')}
+          onMouseDown={keepSelectionMouseDown}
+          onClick={toggleHighlight}
+          title={activeHighlight ? '取消荧光黄高亮' : '荧光黄高亮重点'}
+          aria-label="荧光黄高亮"
+        >
+          <Highlighter size={14} />
+        </button>
+        <button
+          type="button"
+          className="solution-tool-btn"
+          onMouseDown={keepSelectionMouseDown}
+          onClick={clearFormatting}
+          title="清除所选文字格式"
+          aria-label="清除格式"
+        >
+          <Eraser size={14} />
+        </button>
+      </div>
+      <div
+        ref={editorRef}
+        className="solution-rich-editor"
+        contentEditable
+        suppressContentEditableWarning
+        data-empty={isEmpty ? 'true' : 'false'}
+        data-placeholder={placeholder}
+        onInput={syncFromDom}
+        onKeyUp={refreshActiveFormat}
+        onMouseUp={refreshActiveFormat}
+        onFocus={refreshActiveFormat}
+        onKeyDown={handleKeyDown}
+        onPaste={handlePaste}
+        onBlur={() => {
+          syncFromDom();
+          onBlurSave?.();
+        }}
+      />
+    </div>
+  );
+});
+
 function KbServiceBanner({ health, healthLoading, onRetry }) {
   if (healthLoading) {
     return <div className="kb-banner info"><Loader2 size={14} className="spin" /> 正在连接知识库服务…</div>;
@@ -4828,16 +5154,18 @@ export default function App() {
     const saved = typeof window !== 'undefined' ? loadSavedDetailLayout(window.localStorage) : null;
     return saved?.splitRatio ?? DEFAULT_SPLIT_RATIO;
   });
+  const [detailModalOffset, setDetailModalOffset] = useState({ x: 0, y: 0 });
+  const [detailMoving, setDetailMoving] = useState(false);
   const [detailResizing, setDetailResizing] = useState(false);
   const [detailSplitDragging, setDetailSplitDragging] = useState(false);
   const detailLayoutRef = useRef(null);
   const scanLayoutRef = useRef(null);
   const justResizedRef = useRef(false);
   const solutionTextRef = useRef('');
+  const solutionHtmlRef = useRef('');
   const [solutionImages, setSolutionImages] = useState([]);
   const solutionImagesRef = useRef([]);
   const solutionFileInputRef = useRef(null);
-  const solutionTextareaRef = useRef(null);
   // 记录详情页来源（library/focus/timeline/similar），决定保存时是否写时间线
   const detailSourceRef = useRef('library');
   // 详情页来源 Tab（library/focus/timeline/similar）——决定详情弹窗里上下题翻页所用的列表
@@ -5719,6 +6047,7 @@ export default function App() {
       detailAnalyzeSeqRef.current += 1;
       setDetail(null);
       setPreviewSolutionImage(null);
+      setDetailModalOffset({ x: 0, y: 0 });
     }
   }, [detailIndex, similarOpen]);
 
@@ -5734,8 +6063,9 @@ export default function App() {
         return;
       }
       if (similarOpen) return;
-      const tag = document.activeElement?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      const activeEl = document.activeElement;
+      const tag = activeEl?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || activeEl?.isContentEditable) return;
       if (e.key === 'ArrowLeft') { e.preventDefault(); goToPrevProblem(); }
       if (e.key === 'ArrowRight') { e.preventDefault(); goToNextProblem(); }
     };
@@ -5898,6 +6228,7 @@ export default function App() {
     setDetailDifficulty(typeof p.difficulty === 'number' ? p.difficulty : 3);
     setDetailPracticeCount(p.practice_count || 0);
     solutionTextRef.current = sol.text || '';
+    solutionHtmlRef.current = getInitialSolutionHtml(sol);
     setSolutionImages(Array.isArray(sol.images) ? sol.images : []);
     solutionImagesRef.current = Array.isArray(sol.images) ? sol.images : [];
   }
@@ -5964,6 +6295,7 @@ export default function App() {
     detailAnalyzeSeqRef.current += 1;
     setDetail(null);
     setPreviewSolutionImage(null);
+    setDetailModalOffset({ x: 0, y: 0 });
     // 从相似列表点开的详情：关闭后回到相似列表（结果仍在），而不是直接回错题库页
     if (detailSourceRef.current === 'similar' && similarResult && !similarBusy) {
       setSimilarOpen(true);
@@ -5981,11 +6313,21 @@ export default function App() {
     : detailModalSize
       ? clampDetailModalSize(detailModalSize, viewportSize.w, viewportSize.h)
       : defaultDetailSize;
+  const effectiveDetailOffset = (detailMaximized || viewportSize.w < 1100)
+    ? { x: 0, y: 0 }
+    : clampDetailModalOffset(detailModalOffset, effectiveDetailSize, viewportSize.w, viewportSize.h, 8);
   const detailMetrics = computeProportionalMetrics(effectiveDetailSize.height);
-  const useInlineNav = shouldInlineHeaderNav(effectiveDetailSize.width, viewportSize.w, detailMaximized);
+  const useInlineNav = shouldInlineHeaderNav(
+    effectiveDetailSize.width,
+    viewportSize.w,
+    detailMaximized,
+    effectiveDetailOffset.x
+  );
   const isCustomDetailLayout = Boolean(
     detailMaximized ||
     detailModalSize !== null ||
+    effectiveDetailOffset.x !== 0 ||
+    effectiveDetailOffset.y !== 0 ||
     Math.abs(detailSplitRatio - DEFAULT_SPLIT_RATIO) > 0.001
   );
   const leftFr = `${(detailSplitRatio * 100).toFixed(2)}fr`;
@@ -6074,6 +6416,7 @@ export default function App() {
   function resetDetailLayout() {
     setDetailMaximized(false);
     setDetailModalSize(null);
+    setDetailModalOffset({ x: 0, y: 0 });
     setDetailSplitRatio(DEFAULT_SPLIT_RATIO);
   }
 
@@ -6081,6 +6424,54 @@ export default function App() {
     if (viewportSize.w < 1100) return;
     if (e.target.closest('button, input, h2, .detail-title, .detail-inline-nav')) return;
     toggleDetailMaximize();
+  }
+
+  function startDetailMove(e) {
+    if (e.button !== 0 || detailMaximized || viewportSize.w < 1100) return;
+    if (e.target.closest('button, input, h2, .detail-title, .detail-inline-nav')) return;
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startOffset = { x: effectiveDetailOffset.x, y: effectiveDetailOffset.y };
+    const sizeSnapshot = { width: effectiveDetailSize.width, height: effectiveDetailSize.height };
+    let moved = false;
+    const prevCursor = document.body.style.cursor;
+
+    const onMove = (ev) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) < 3) return;
+      if (!moved) {
+        moved = true;
+        document.body.style.cursor = 'grabbing';
+        setDetailMoving(true);
+      }
+      setDetailModalOffset(
+        computeDraggedModalOffset(
+          startOffset,
+          dx,
+          dy,
+          sizeSnapshot,
+          window.innerWidth,
+          window.innerHeight,
+          8
+        )
+      );
+    };
+    const onEnd = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      if (moved) {
+        document.body.style.cursor = prevCursor;
+        setDetailMoving(false);
+        markJustResized();
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
   }
 
   // --- 找相似题 ---
@@ -6178,6 +6569,7 @@ export default function App() {
       detailAnalyzeSeqRef.current += 1;
       setDetail(null);
       setPreviewSolutionImage(null);
+      setDetailModalOffset({ x: 0, y: 0 });
     }
   }
 
@@ -6195,8 +6587,9 @@ export default function App() {
       const title = editTitleValue.trim() || '未命名题目';
       const content = detailContentRef.current;
       const notes = detail.notes || ''; // 备注编辑框已移除，保存时保持原值
-      const solution = JSON.stringify({
+      const solution = serializeSolutionPayload({
         text: solutionTextRef.current,
+        html: solutionHtmlRef.current,
         images: solutionImagesRef.current,
       });
       // 编辑并保存即视为一次练习：练习时间更新为当前时间，未练习时长立即重置
@@ -6305,8 +6698,9 @@ export default function App() {
       mastery: detailMastery || detail.mastery || 'unfamiliar',
       practice_count: detailPracticeCount ?? detail.practice_count ?? 0,
       last_practiced_at: detail.last_practiced_at || null,
-      solution: JSON.stringify({
+      solution: serializeSolutionPayload({
         text: solutionTextRef.current,
+        html: solutionHtmlRef.current,
         images: solutionImagesRef.current,
       }),
       existingSummary: prevSummary,
@@ -6475,12 +6869,12 @@ export default function App() {
     return `${detail.file_path.slice(0, idx + 1)}${filename}`;
   }
 
-  function saveSolution(text, images) {
-    applyDetailDraft({ solution: JSON.stringify({ text, images }) });
+  function saveSolution(text, images, html = solutionHtmlRef.current) {
+    applyDetailDraft({ solution: serializeSolutionPayload({ text, html, images }) });
   }
 
   function saveSolutionText() {
-    saveSolution(solutionTextRef.current, solutionImagesRef.current);
+    saveSolution(solutionTextRef.current, solutionImagesRef.current, solutionHtmlRef.current);
   }
 
   async function uploadSolutionImage(base64Data, ext = 'png') {
@@ -6526,18 +6920,6 @@ export default function App() {
       console.error('delete solution image failed', e);
       setDetailError('解答图片删除失败 ' + (e.message || '未知错误'));
     }
-  }
-
-  function handleSolutionPaste(e) {
-    const items = Array.from(e.clipboardData?.items || []);
-    const imageItem = items.find((item) => item.type.startsWith('image/'));
-    if (!imageItem) return;
-    e.preventDefault();
-    const file = imageItem.getAsFile();
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => uploadSolutionImage(reader.result, file.type.split('/')[1] || 'png');
-    reader.readAsDataURL(file);
   }
 
   function handleSolutionFileSelect(e) {
@@ -7903,7 +8285,12 @@ export default function App() {
             closeDetailModal();
           }}
         >
-          <div className="modal-container">
+          <div
+            className="modal-container"
+            style={viewportSize.w >= 1100 ? {
+              transform: `translate3d(${effectiveDetailOffset.x}px, ${effectiveDetailOffset.y}px, 0)`,
+            } : undefined}
+          >
             {/* 翻页箭头 - 未全屏且两侧空间足够时放在 modal 外部；否则自动收敛到顶栏 */}
             {!useInlineNav && (
               <>
@@ -7920,7 +8307,8 @@ export default function App() {
               className={
                 'modal detail-modal' +
                 (detailMaximized ? ' maximized' : '') +
-                (detailResizing || detailSplitDragging ? ' resizing' : '')
+                (detailMoving ? ' moving' : '') +
+                (detailResizing || detailSplitDragging || detailMoving ? ' resizing' : '')
               }
               role="dialog"
               aria-modal="true"
@@ -7937,8 +8325,13 @@ export default function App() {
                 '--detail-ocr-max-h': `${detailMetrics.ocrPreviewMaxHeight}px`,
               } : undefined}
             >
-              {/* 1. 固定顶栏：学科 + 可编辑标题 + 题号与时间 + 窗口控制 + 关闭 */}
-              <div className="detail-header" onDoubleClick={handleDetailHeaderDoubleClick}>
+              {/* 1. 固定顶栏：按住空白处拖动移动，双击最大化/还原 */}
+              <div
+                className="detail-header"
+                onPointerDown={startDetailMove}
+                onDoubleClick={handleDetailHeaderDoubleClick}
+                title={detailMaximized ? undefined : '按住空白处拖动移动弹窗，双击最大化'}
+              >
                 <div className="detail-header-main">
                   {(detail.subject || activeSubject) && (
                     <span className="detail-subject-badge">{detail.subject || activeSubject}</span>
@@ -8167,15 +8560,17 @@ export default function App() {
                         onChange={handleSolutionFileSelect}
                         style={{ display: 'none' }}
                       />
-                      <textarea
-                        key={`solution-${detail.file_path}`}
-                        ref={solutionTextareaRef}
-                        rows={5}
-                        defaultValue={solutionTextRef.current}
-                        onChange={(e) => { solutionTextRef.current = e.target.value; setDetailDirty(true); }}
-                        onBlur={saveSolutionText}
-                        onPaste={handleSolutionPaste}
-                        placeholder="输入你的解题思路或易错反思，也可以直接在这里粘贴截图…"
+                      <SolutionRichEditor
+                        problemKey={detail.file_path}
+                        initialHtml={solutionHtmlRef.current}
+                        onContentChange={({ text, html }) => {
+                          solutionTextRef.current = text;
+                          solutionHtmlRef.current = html;
+                          setDetailDirty(true);
+                        }}
+                        onBlurSave={saveSolutionText}
+                        onPasteImage={uploadSolutionImage}
+                        placeholder="输入你的解题思路或易错反思（选中文字可标色 / 加粗 / 高亮），也可直接粘贴截图…"
                       />
                       {solutionImages.length > 0 && (
                         <div className="solution-images">

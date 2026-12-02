@@ -16,6 +16,8 @@ import {
   shouldInlineHeaderNav,
   computePreviewFitScale,
   computeFloatingLeftOffset,
+  clampDetailModalOffset,
+  computeDraggedModalOffset,
   loadSavedDetailLayout,
   saveDetailLayout,
 } from './detailLayout.js';
@@ -151,4 +153,29 @@ test('computeFloatingLeftOffset docks preview window cleanly to left margin', ()
   assert.equal(computeFloatingLeftOffset(700, 1600, 16), -434);
   assert.equal(computeFloatingLeftOffset(1580, 1600, 16), 0);
   assert.equal(computeFloatingLeftOffset(0, 1600, 16), 0);
+});
+
+test('clampDetailModalOffset and computeDraggedModalOffset keep modal inside viewport', () => {
+  // vw=1600, width=1200 => maxX = (1600-1200)/2 - 8 = 192
+  // vh=900, height=700 => maxY = (900-700)/2 - 8 = 92
+  assert.deepEqual(
+    clampDetailModalOffset({ x: 300, y: -200 }, { width: 1200, height: 700 }, 1600, 900, 8),
+    { x: 192, y: -92 }
+  );
+  assert.deepEqual(
+    computeDraggedModalOffset({ x: 50, y: 20 }, 100, -40, { width: 1200, height: 700 }, 1600, 900, 8),
+    { x: 150, y: -20 }
+  );
+  // 弹窗几乎撑满视口时不允许偏移出界
+  assert.deepEqual(
+    clampDetailModalOffset({ x: 80, y: 60 }, { width: 1590, height: 890 }, 1600, 900, 8),
+    { x: 0, y: 0 }
+  );
+});
+
+test('shouldInlineHeaderNav reacts to modal drag offset near viewport edge', () => {
+  // 1600 宽视口、1200 宽弹窗：居中时单侧余量 200 >= 70，外侧箭头放得下
+  assert.equal(shouldInlineHeaderNav(1200, 1600, false, 0), false);
+  // 向右拖 150px 后，右侧余量只剩 50 < 70，自动收敛到顶栏
+  assert.equal(shouldInlineHeaderNav(1200, 1600, false, 150), true);
 });

@@ -99,11 +99,39 @@ export function computeProportionalMetrics(modalHeight) {
   };
 }
 
-export function shouldInlineHeaderNav(modalWidth, viewportWidth, maximized) {
+export function shouldInlineHeaderNav(modalWidth, viewportWidth, maximized, offsetX = 0) {
   if (maximized) return true;
   const safeW = Number.isFinite(modalWidth) ? modalWidth : 0;
   const safeVw = Number.isFinite(viewportWidth) ? viewportWidth : 0;
-  return safeVw - safeW < OUTER_NAV_CLEARANCE;
+  const safeOffsetX = Number.isFinite(offsetX) ? Math.abs(offsetX) : 0;
+  const sideClearance = (safeVw - safeW) / 2 - safeOffsetX;
+  return sideClearance < OUTER_NAV_CLEARANCE / 2;
+}
+
+/**
+ * 钳制错题弹窗在桌面端居中基准上的自由拖动偏移量，确保四边不超出视口边界。
+ */
+export function clampDetailModalOffset(offset, modalSize, vw, vh, margin = 8) {
+  const safe = normalizeViewport(vw, vh);
+  const safeMargin = Number.isFinite(margin) ? margin : 8;
+  const w = Number.isFinite(Number(modalSize?.width)) ? Number(modalSize.width) : 0;
+  const h = Number.isFinite(Number(modalSize?.height)) ? Number(modalSize.height) : 0;
+  const maxX = Math.max(0, Math.floor((safe.vw - w) / 2) - safeMargin);
+  const maxY = Math.max(0, Math.floor((safe.vh - h) / 2) - safeMargin);
+  const rawX = Number(offset?.x);
+  const rawY = Number(offset?.y);
+  return {
+    x: Math.round(clamp(Number.isFinite(rawX) ? rawX : 0, -maxX, maxX)),
+    y: Math.round(clamp(Number.isFinite(rawY) ? rawY : 0, -maxY, maxY)),
+  };
+}
+
+export function computeDraggedModalOffset(startOffset, deltaX, deltaY, modalSize, vw, vh, margin = 8) {
+  const sx = Number.isFinite(Number(startOffset?.x)) ? Number(startOffset.x) : 0;
+  const sy = Number.isFinite(Number(startOffset?.y)) ? Number(startOffset.y) : 0;
+  const dx = Number.isFinite(deltaX) ? deltaX : 0;
+  const dy = Number.isFinite(deltaY) ? deltaY : 0;
+  return clampDetailModalOffset({ x: sx + dx, y: sy + dy }, modalSize, vw, vh, margin);
 }
 
 /**
