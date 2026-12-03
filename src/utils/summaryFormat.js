@@ -43,7 +43,41 @@ export function normalizeMathDelimiters(text) {
 }
 
 /**
- * 将同段内嵌的 ① ② ③（>= 2 个）拆成独立换行步骤。
+ * 判断步骤编号是否为圈号（①..⑩），用于子项视觉区分与缩进。
+ */
+export function isCircledStepNum(num) {
+  return typeof num === 'string' && /^[\u2460-\u2469]$/.test(num.trim());
+}
+
+const CIRCLED_REF_PREFIX_RE = /(?:判断|结论|选项|故|因此|所以|由|第|选|中|和|与|及|或|为|是)$/;
+const CIRCLED_TRUTH_TAIL_RE = /^\s*(?:正确|错误|成立|不成立|不对|对|错|均|都)(?:[，。；、,.;\s]|$)/;
+
+function isValidCircledStepStart(line, idx) {
+  // 排除未闭合加粗标记（如 **判断①**）内部的圈号
+  const boldMarkers = (line.slice(0, idx).match(/\*\*/g) || []).length;
+  if (boldMarkers % 2 === 1) return false;
+
+  if (idx > 0 && !/[\s：:；;。，,）)]/.test(line[idx - 1])) {
+    return false;
+  }
+
+  const prefixBefore = line.slice(0, idx).replace(/[\s：:]+$/, '');
+  if (CIRCLED_REF_PREFIX_RE.test(prefixBefore)) {
+    return false;
+  }
+
+  const after = line.slice(idx + 1);
+  if (!after) return false;
+  if (/^[\u2460-\u2469）)】*]/.test(after)) return false;
+  if (/^\s*[、和与及或]/.test(after)) return false;
+  if (CIRCLED_TRUTH_TAIL_RE.test(after)) return false;
+
+  return true;
+}
+
+/**
+ * 将同段内嵌的 ① ② ③（>= 2 个连续递增步骤标记）拆成独立换行步骤。
+ * 跳过已有步骤编号/思路/结论行及正文引用（如 `2. **判断①**：…故①正确。`、`结论：①③④`）。
  */
 export function expandInlineCircledSteps(text) {
   if (!text) return '';
@@ -56,15 +90,54 @@ export function expandInlineCircledSteps(text) {
 
   const outLines = [];
   for (const line of lines) {
-    const lineMatches = line.match(CIRCLED_NUM_RE);
-    if (!lineMatches || lineMatches.length < 2) {
+    const trimmed = line.trim();
+    if (
+      !trimmed ||
+      NUMBERED_STEP_RE.test(trimmed) ||
+      CN_STEP_RE.test(trimmed) ||
+      IDEA_LINE_RE.test(trimmed) ||
+      CONCLUSION_LINE_RE.test(trimmed)
+    ) {
       outLines.push(line);
       continue;
     }
-    const parts = line
-      .split(/(?=[\u2460-\u2469])/g)
-      .map((p) => p.trim())
+
+    const candidates = [];
+    for (const m of line.matchAll(/[\u2460-\u2469]/g)) {
+      const idx = m.index ?? -1;
+      if (idx < 0) continue;
+      if (!isValidCircledStepStart(line, idx)) continue;
+      const val = m[0].charCodeAt(0) - 0x2460 + 1;
+      candidates.push({ idx, val });
+    }
+
+    const isSequentialFromOne =
+      candidates.length >= 2 && candidates.every((c, i) => c.val === i + 1);
+
+    if (!isSequentialFromOne) {
+      outLines.push(line);
+      continue;
+    }
+
+    const stepSegments = candidates.map((c, i) => {
+      const end = i + 1 < candidates.length ? candidates[i + 1].idx : line.length;
+      return line.slice(c.idx, end).trim();
+    });
+
+    if (stepSegments.some((seg) => seg.length < 4)) {
+      outLines.push(line);
+      continue;
+    }
+
+    const splitIndices =
+      candidates[0].idx > 0 ? [0, ...candidates.map((c) => c.idx)] : candidates.map((c) => c.idx);
+    const parts = splitIndices
+      .map((start, i) => {
+        const end = i + 1 < splitIndices.length ? splitIndices[i + 1] : line.length;
+        return line.slice(start, end).trim();
+      })
       .filter(Boolean);
+
     outLines.push(...parts);
   }
   return outLines.join('\n');

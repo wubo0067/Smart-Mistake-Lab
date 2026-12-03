@@ -3,7 +3,7 @@
  *
  * 4 套专业调校主题：
  * - paper    : 暖纸手账（默认经典暖米纸 + 墨蓝 + 鼠尾草绿）
- * - mist     : 清岚青瓷（低饱和雾岚青渐变 + 冷白面板 + 冰川青蓝）
+ * - mist     : 清岚青瓷（浅雾青蓝纸面 + 清透冷白面板 + 冰川青蓝）
  * - sage     : 松雾护眼（低饱和豆沙松绿 + 温润浅白卡片）
  * - midnight : 静夜星墨（深邃蓝灰暗色护眼模式 + 柔白文字 + 冰青高光）
  */
@@ -29,9 +29,9 @@ export const THEME_LIST = [
   {
     id: THEME_IDS.MIST,
     name: '清岚青瓷',
-    desc: '雾岚青蓝渐变 · 清透冷白面板',
-    pageBgColor: '#4390AE',
-    swatches: ['#4390AE', '#F2F7FA', '#7CC6DE'],
+    desc: '浅雾青蓝纸面 · 清透冷白面板',
+    pageBgColor: '#E5F1F7',
+    swatches: ['#E5F1F7', '#0E87A8', '#9AD0E6'],
   },
   {
     id: THEME_IDS.SAGE,

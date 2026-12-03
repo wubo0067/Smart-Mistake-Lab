@@ -6,7 +6,7 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { canonicalTagKey, filterAndSortTags, splitHighlightSegments } from './src/utils/tagSearch.js';
-import { parseSummary, normalizeMathDelimiters } from './src/utils/summaryFormat.js';
+import { parseSummary, normalizeMathDelimiters, isCircledStepNum } from './src/utils/summaryFormat.js';
 import {
   THEME_LIST,
   getThemeMeta,
@@ -603,6 +603,10 @@ const CSS = `
   --ai-card-strong: #102E2A;
   --ai-card-box-bg: rgba(255, 255, 255, 0.76);
   --ai-card-badge-bg: #4C9A8E;
+  --ai-sub-badge-bg: #FDECC8;
+  --ai-sub-badge-border: #E5A93C;
+  --ai-sub-badge-text: #8C4A08;
+  --ai-sub-guide: rgba(229, 169, 60, 0.42);
   --ai-card-q-bg: rgba(76, 154, 142, 0.14);
   --ai-card-q-border: rgba(76, 154, 142, 0.34);
   --ai-fade-to: rgba(240, 248, 246, 0.96);
@@ -623,15 +627,15 @@ const CSS = `
   transition: background-color .2s ease, color .15s ease;
 }
 
-/* 主题 2：清岚青瓷（低饱和雾岚青渐变画布 + 清透冷白内面板 + 冰川青蓝） */
+/* 主题 2：清岚青瓷（浅雾青蓝纸面 + 清透冷白面板 + 冰川青蓝） */
 .mnb[data-theme='mist'] {
-  --paper: #F2F7FA;
+  --paper: #F4F9FC;
   --card: #FFFFFF;
   --surface-soft: rgba(242, 247, 250, 0.84);
   --surface-muted: #E6F0F6;
   --surface-hover: #DCEAF3;
   --grid: #D2E3EE;
-  --panel-border: rgba(15, 55, 75, 0.32);
+  --panel-border: #558096;
   --margin: #B85C5C;
   --ink: #17354A;
   --ink-soft: #4D6C82;
@@ -640,32 +644,32 @@ const CSS = `
   --accent-2: #0E87A8;
   --accent-2-deep: #0B6E8B;
   --accent-2-ink: #0B556B;
-  --shadow: rgba(12, 52, 74, 0.12);
+  --shadow: rgba(20, 70, 92, 0.09);
 
-  --page-grid: rgba(255, 255, 255, 0.18);
-  --page-margin: rgba(216, 130, 130, 0.60);
+  --page-grid: #CFE3EE;
+  --page-margin: #CF7A78;
   --page-bg:
     linear-gradient(90deg, transparent 0 55px, var(--page-grid) 55px 56px, transparent 56px),
     repeating-linear-gradient(transparent 0 27px, var(--page-grid) 27px 28px),
-    linear-gradient(135deg, #5AA6C4 0%, #4390AE 48%, #32789A 100%);
-  --page-bg-color: #4390AE;
-  --on-bg-title: #FFFFFF;
-  --on-bg-hl: rgba(124, 198, 222, 0.45);
-  --on-bg-subtitle: #FFFFFF;
-  --hole-bg: rgba(255, 255, 255, 0.26);
-  --hole-shadow: inset 0 1px 3px rgba(12, 60, 84, 0.30), 0 0 0 1px rgba(255, 255, 255, 0.35);
-  --margin-rule-opacity: 0.60;
+    linear-gradient(135deg, #EEF7FB 0%, #E5F1F7 52%, #DCEBF3 100%);
+  --page-bg-color: #E5F1F7;
+  --on-bg-title: #14465C;
+  --on-bg-hl: #A6D8EC;
+  --on-bg-subtitle: #466B7E;
+  --hole-bg: #E5F1F7;
+  --hole-shadow: inset 0 1px 3px rgba(20, 70, 92, 0.28), 0 0 0 1px #C5DCE8;
+  --margin-rule-opacity: 0.46;
 
-  --header-pill-bg: rgba(255, 255, 255, 0.94);
-  --header-pill-border: rgba(15, 55, 75, 0.30);
-  --header-pill-text: #14364A;
-  --header-pill-shadow: 0 4px 14px rgba(14, 58, 80, 0.14);
+  --header-pill-bg: #FFFFFF;
+  --header-pill-border: #5B879E;
+  --header-pill-text: #173A4E;
+  --header-pill-shadow: 0 2px 8px rgba(20, 70, 92, 0.08);
   --tab-active-accent: #0E87A8;
   --tab-active-text: #0B556B;
-  --tab-inactive-bg: rgba(20, 74, 98, 0.28);
-  --tab-inactive-hover-bg: rgba(20, 74, 98, 0.42);
-  --tab-inactive-border: rgba(255, 255, 255, 0.30);
-  --tab-inactive-text: rgba(242, 250, 254, 0.95);
+  --tab-inactive-bg: #DFEEF5;
+  --tab-inactive-hover-bg: #EFF7FB;
+  --tab-inactive-border: rgba(20, 70, 92, 0.28);
+  --tab-inactive-text: #2C5B72;
 
   --tag-bg: #EBF5FA;
   --tag-border: #9FD0E4;
@@ -684,6 +688,10 @@ const CSS = `
   --ai-card-strong: #092B3D;
   --ai-card-box-bg: rgba(255, 255, 255, 0.85);
   --ai-card-badge-bg: #0E87A8;
+  --ai-sub-badge-bg: #FEF0D1;
+  --ai-sub-badge-border: #E8A63A;
+  --ai-sub-badge-text: #944A06;
+  --ai-sub-guide: rgba(232, 166, 58, 0.44);
   --ai-card-q-bg: rgba(14, 135, 168, 0.12);
   --ai-card-q-border: rgba(14, 135, 168, 0.30);
   --ai-fade-to: rgba(244, 250, 253, 0.96);
@@ -754,6 +762,10 @@ const CSS = `
   --ai-card-strong: #102B21;
   --ai-card-box-bg: rgba(252, 253, 252, 0.86);
   --ai-card-badge-bg: #3D7D65;
+  --ai-sub-badge-bg: #FBEBD0;
+  --ai-sub-badge-border: #DDA146;
+  --ai-sub-badge-text: #8A4A0B;
+  --ai-sub-guide: rgba(221, 161, 70, 0.42);
   --ai-card-q-bg: rgba(61, 125, 101, 0.13);
   --ai-card-q-border: rgba(61, 125, 101, 0.32);
   --ai-fade-to: rgba(244, 249, 246, 0.96);
@@ -826,6 +838,10 @@ const CSS = `
   --ai-card-strong: #FFFFFF;
   --ai-card-box-bg: rgba(17, 26, 43, 0.76);
   --ai-card-badge-bg: #0284C7;
+  --ai-sub-badge-bg: rgba(245, 158, 11, 0.22);
+  --ai-sub-badge-border: rgba(251, 191, 36, 0.52);
+  --ai-sub-badge-text: #FDE68A;
+  --ai-sub-guide: rgba(251, 191, 36, 0.34);
   --ai-card-q-bg: rgba(56, 189, 248, 0.14);
   --ai-card-q-border: rgba(56, 189, 248, 0.34);
   --ai-fade-to: rgba(17, 28, 46, 0.96);
@@ -2195,12 +2211,26 @@ const CSS = `
   margin-bottom: 9px;
 }
 .mnb .ai-sum-step:last-child { margin-bottom: 0; }
+.mnb .ai-sum-step.is-nested {
+  margin-left: 10px;
+  padding-left: 12px;
+  border-left: 2px solid var(--ai-sub-guide);
+}
 .mnb .ai-sum-step-num {
   flex-shrink: 0; min-width: 22px; height: 22px; padding: 0 5px;
   border-radius: 999px; background: var(--ai-card-badge-bg); color: #fff;
   font-size: 11.5px; font-weight: 700;
   display: inline-flex; align-items: center; justify-content: center;
   margin-top: 3px;
+}
+.mnb .ai-sum-step-num.circled {
+  min-width: 24px;
+  border-radius: 6px;
+  background: var(--ai-sub-badge-bg);
+  border: 1px solid var(--ai-sub-badge-border);
+  color: var(--ai-sub-badge-text);
+  font-size: 13px;
+  line-height: 1;
 }
 .mnb .ai-sum-step-body { flex: 1; min-width: 0; }
 .mnb .ai-sum-step-title {
@@ -4384,9 +4414,24 @@ const AiSummaryView = React.memo(function AiSummaryView({
                 );
               }
               if (block.type === 'step') {
+                const circled = isCircledStepNum(block.num);
+                const nested =
+                  circled &&
+                  sec.blocks
+                    .slice(0, bIdx)
+                    .some((prev) => prev.type === 'step' && !isCircledStepNum(prev.num));
                 return (
-                  <div key={bIdx} className="ai-sum-step">
-                    <span className="ai-sum-step-num">{block.num}</span>
+                  <div
+                    key={bIdx}
+                    className={
+                      'ai-sum-step' +
+                      (circled ? ' is-circled' : '') +
+                      (nested ? ' is-nested' : '')
+                    }
+                  >
+                    <span className={'ai-sum-step-num' + (circled ? ' circled' : '')}>
+                      {block.num}
+                    </span>
                     <div className="ai-sum-step-body">
                       {block.title && <div className="ai-sum-step-title">{block.title}</div>}
                       {block.text && <AiSummaryMarkdown text={block.text} />}

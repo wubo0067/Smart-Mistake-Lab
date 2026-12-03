@@ -7,6 +7,7 @@ import {
   autoSegmentLegacyParagraph,
   parseSectionBlocks,
   parseSummary,
+  isCircledStepNum,
 } from './summaryFormat.js';
 
 test('parses new single-question 3-part summary cleanly', () => {
@@ -197,4 +198,57 @@ test('does not misparse (1) in ... as (1)i sub-question header', () => {
   assert.equal(secs.length, 1);
   assert.equal(secs[0].label, '(1)');
   assert.equal(secs[0].body, 'in this case x=1.');
+});
+
+test('isCircledStepNum identifies ①..⑩ accurately', () => {
+  assert.equal(isCircledStepNum('①'), true);
+  assert.equal(isCircledStepNum(' ⑩ '), true);
+  assert.equal(isCircledStepNum('1'), false);
+  assert.equal(isCircledStepNum('第一步'), false);
+  assert.equal(isCircledStepNum(''), false);
+  assert.equal(isCircledStepNum(null), false);
+});
+
+test('does not falsely split numbered judgment steps or conclusion circled-digit references', () => {
+  const raw = [
+    '(1)',
+    '思路：设正方形边长为 a，再逐项判断。',
+    '1. **设坐标**：设 O(0,0)、A(a,0)，其中 0<p<a。',
+    '2. **判断①**：OC=OA=a, CN=p, AM=p，由 SAS 可判定 △OCN≌△OAM，故①正确。',
+    '5. **判断④**：设 r=p/a，可得 C(0,2√2+2)，故④正确。结论：①③④正确，共3个，选择 C。',
+  ].join('\n');
+
+  const parsed = parseSummary(raw);
+  const blocks = parsed.sections[0].blocks;
+  assert.equal(blocks.length, 4);
+  assert.equal(blocks[0].type, 'idea');
+  assert.deepEqual(
+    blocks.slice(1).map((b) => ({ type: b.type, num: b.num, title: b.title })),
+    [
+      { type: 'step', num: '1', title: '设坐标' },
+      { type: 'step', num: '2', title: '判断①' },
+      { type: 'step', num: '5', title: '判断④' },
+    ]
+  );
+  assert.ok(blocks[2].text.includes('故①正确。'));
+  assert.ok(blocks[3].text.includes('结论：①③④正确，共3个，选择 C。'));
+  assert.ok(!blocks.some((b) => isCircledStepNum(b.num)));
+});
+
+test('keeps idea/conclusion inline references intact while cleanly splitting real sequential circled steps', () => {
+  const ideaLine = '思路：先判断①，再验证②。';
+  const conclLine = '结论：①③④正确，共3个。';
+  assert.equal(expandInlineCircledSteps(ideaLine), ideaLine);
+  assert.equal(expandInlineCircledSteps(conclLine), conclLine);
+
+  const realInline = '① 证明△OCN≌△OAM，故①正确。 ② 比较线段长度，故②错误。';
+  const expanded = expandInlineCircledSteps(realInline);
+  assert.equal(expanded, '① 证明△OCN≌△OAM，故①正确。\n② 比较线段长度，故②错误。');
+
+  const blocks = parseSectionBlocks(realInline);
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[0].num, '①');
+  assert.ok(blocks[0].text.endsWith('故①正确。'));
+  assert.equal(blocks[1].num, '②');
+  assert.ok(blocks[1].text.endsWith('故②错误。'));
 });
