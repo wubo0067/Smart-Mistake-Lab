@@ -20,7 +20,8 @@ https://github.com/user-attachments/assets/1de530cd-a875-4edb-957f-4757d01ee6d7
 - 👨‍👩‍👧 **Multiple student profiles** — Keep each student's notebook separate and view AI usage for the whole family.
 - 📊 **Study tracking** — Track practice counts, mastery, and difficulty.
 - 💾 **Local storage** — Metadata is stored in SQLite; question and solution images stay in their image folders.
-- 📚 **Subject knowledge-base Q&A** — Integrates with [sida-agent](https://github.com/wubo0067/sida-agent) for textbook Q&A, page citations, and original-page images. See [Knowledge-base integration](#-knowledge-base-integration-sida-agent).
+- 📚 **Subject knowledge-base Q&A** — Integrates with [sida-agent](https://github.com/wubo0067/sida-agent) for textbook Q&A, page citations, and original-page images. See [Knowledge-base integration](#-knowledge-base-integration-sida-agent). Questions can be bound to knowledge-base chat sessions with a draggable, resizable floating chat window.
+- 🗂️ **Practice sets & multi-round training** — Build sets with smart auto-picking or manual selection, train question by question (timer, spoiler mask, retry rounds), and print practice sheets. See [Practice sets and training](#practice-sets-and-training).
 
 ## Features
 
@@ -78,6 +79,26 @@ Designed for families with multiple students. Each student has an independent no
 - Requests carry the selected student identity in a header or query parameter, so different devices can use the same backend and remember their selected student.
 
 > ⚠️ Student switching does not require a password. This is intended for trusted home or local-network environments.
+
+### Practice sets and training
+
+Group scattered mistakes into **practice sets** and train on them one by one — ideal for concentrated review before exams.
+
+- **Building sets** — Select questions manually in the notebook, or use **Smart auto-pick** to draw a set by subject, count, mastery, difficulty range, priority strategy (longest unpracticed / least practiced / hardest first / random), and knowledge point. Preview the picks, select **Another batch**, or remove individual questions.
+- **Set management** — Rename, annotate, add/remove items, and move them up or down. Clean up entries whose image files no longer exist with one click.
+- **Question-by-question training** — The training view shows one question at a time with a timer (pausable/hideable, saved periodically). Answers and explanations are hidden behind a **spoiler mask**; think first, then expand hints, the AI explanation, or ask the knowledge base.
+- **Multi-round sessions** — Each set records sessions by round. Mark each question as **✅ Correct** or **🔁 Needs review** and update its mastery at the same time. Exiting midway resumes the current round; the summary shows correct, needs-review, and time totals.
+- **Retry rounds** — From the summary or the set overview, create a new "retry" set from this round's wrong answers with one click.
+- **Printable practice sheets** — Generate an A4 **question-only** sheet (adjustable answer space: compact / normal / spacious) or a **with-solutions** sheet, then print or save as PDF for offline practice.
+
+### Binding questions to knowledge-base sessions
+
+Mistakes and knowledge-base chats can be **linked**, combining learning and practice during review.
+
+- **Session linking** — Opening the knowledge-base chat from a question's detail or the training view automatically links new sessions to that question. Reopen the same question later to find and continue them under the "sessions for this question" group in the session dropdown (the backend also exposes an unbind endpoint).
+- **Floating chat window** — The chat opens in a floating window with free dragging, left/right docking, resizing, and position memory (with a reset button), so you can view the question and chat side by side.
+- **Attach question context** — When **Attach question context** is on, the **first message of a new chat** includes the question's subject, tags, and text summary as background for more relevant answers; turn it off to ask plain textbook-concept questions.
+- **Ask the knowledge base while training** — The training view adds an "Ask knowledge base" button alongside hints and the AI explanation; it expands on demand without fighting the spoiler mask.
 
 ## 📚 Knowledge-base integration (sida-agent)
 
@@ -542,7 +563,12 @@ Smart-Mistake-Lab/
 ├── start.sh                    # Linux / macOS launcher
 ├── src/
 │   ├── main.jsx                # React mount point
-│   └── App.jsx                 # Component export
+│   ├── App.jsx                 # Component export
+│   ├── components/
+│   │   ├── PracticeSetsTab.jsx   # Practice sets tab (management, training, smart auto-pick)
+│   │   ├── PracticePrintSheet.jsx # Printable practice sheet
+│   │   └── ProblemKbChat.jsx     # Floating knowledge-base chat window for questions
+│   └── utils/                  # Frontend helpers (practice-set logic, KB context building; unit tested)
 └── server/
     ├── pyproject.toml          # Project config and uv dependencies
     ├── server.py               # FastAPI entry point (REST API + image service)
@@ -591,6 +617,21 @@ Runtime data:
 | PUT | `/api/students/{id}` | Rename a student (`name`) |
 | DELETE | `/api/students/{id}` | Delete a student and their database; keeps images; cannot delete the last student |
 | GET | `/api/token-stats` | AI token usage; `scope=student` for current student or `scope=all` for the family total and per-student breakdown |
+| GET | `/api/practice-sets` | List practice sets (`subject` / `q` / `status` / `include_archived`) |
+| POST | `/api/practice-sets` | Create a practice set (`name`, `subject`, `file_paths`, etc.) |
+| GET | `/api/practice-sets/{set_id}` | Practice-set detail (items and latest session) |
+| PUT | `/api/practice-sets/{set_id}` | Update a set (name, description, archive state, items) |
+| POST | `/api/practice-sets/{set_id}/items` | Add questions to a set (`file_paths`) |
+| DELETE | `/api/practice-sets/{set_id}/items` | Remove an item (`file_path`); `cleanup_missing=true` cleans up missing files |
+| DELETE | `/api/practice-sets/{set_id}` | Delete a set (questions themselves are untouched) |
+| POST | `/api/practice-sets/{set_id}/sessions` | Start or resume a training session (`force_new=true` starts a new round) |
+| PUT | `/api/practice-sets/sessions/{session_id}/answer` | Record a question's result (`correct` / `wrong`, optional `used_hint`) |
+| PUT | `/api/practice-sets/sessions/{session_id}/duration` | Update a session's accumulated time |
+| PUT | `/api/practice-sets/sessions/{session_id}/finish` | Finish a session and return its summary |
+| POST | `/api/practice-sets/{set_id}/retry-wrong` | Create a retry set from this round's wrong answers (`session_id`) |
+| GET | `/api/problem-kb-sessions` | List knowledge-base sessions linked to a question (`file_path`) |
+| POST | `/api/problem-kb-sessions` | Link a question to a knowledge-base session (`file_path` / `thread_id` / `title`) |
+| DELETE | `/api/problem-kb-sessions` | Unlink a session (`file_path` / `thread_id`) |
 
 `/api/images/all` supports `subject` (empty means all), `query` (title/question text/tags/notes), `mastery` (`mastered`, `unfamiliar`, or `practice`), `date_enabled`, `start_date`, and `end_date` (`YYYY-MM-DD`). Its response includes `{items, total_count, filtered_count, subjects}`.
 
@@ -652,6 +693,23 @@ Select a question card to open its detail dialog. Cards show the title, a few ta
 4. Rename a student with the ✎ button in the student list and press Enter to confirm.
 5. Delete a student with the 🗑 button and confirm. Their database is removed but image files remain; at least one student must remain.
 6. In **AI Token Statistics**, select **Family total** to see combined usage and per-student totals.
+
+### Practice sets and training
+
+1. Open the **Practice Sets** tab and select **Smart auto-pick** (draw questions automatically) or select questions in the notebook to build a set.
+2. In smart auto-pick, filter by subject, count, mastery, difficulty range, priority strategy, and knowledge point; preview, select **Another batch** or ✕ to adjust, then enter a name and select **Create and start training**.
+3. Select **Start training** on a set card (**Resume round N** when a round is unfinished). The timer accumulates automatically.
+4. Answers and explanations are hidden behind a spoiler mask; expand **hints**, the **full AI explanation**, or **Ask knowledge base** as needed.
+5. Mark each question **✅ Correct** or **🔁 Needs review** (mastery can be synced too); exiting midway resumes the current round later.
+6. When all questions are done, select **Finish round** to see correct / needs-review / time totals. Select **Retry** to create a new set from this round's wrong answers.
+7. For offline practice, select **Print / PDF** to generate an A4 sheet (question-only with adjustable answer space, or with solutions).
+
+### Linking questions to knowledge-base sessions
+
+1. Select **Ask knowledge base** in a question's detail or the training view to open the floating chat window.
+2. The window can be dragged, docked left/right, and resized; its position is remembered so you can view the question and chat side by side.
+3. With **Attach question context** on, the first message of a new chat automatically includes the question's subject, tags, and text summary (toggle at the top).
+4. New sessions are automatically linked to the current question; reopen the same question later and continue them from the "sessions for this question" group in the session dropdown.
 
 ### Daily workflow
 
@@ -715,6 +773,12 @@ Select a question card to open its detail dialog. Cards show the title, a few ta
 1. Adjust the default 48-hour timeout to match your study schedule.
 2. Remove fully mastered questions to make room for new ones.
 3. Use the personalized encouragement generated for overdue questions to support study motivation.
+
+### Practice sets
+
+1. **Concentrated review before exams** — Use **Smart auto-pick** to draw weak questions into a set by subject and knowledge point; answering first and reading explanations later works far better than peeking at answers.
+2. **Use retry rounds** — After each round's summary, generate a new set from its wrong answers to eliminate mistakes progressively; once a set has two clean rounds, stop including it in new sets.
+3. **Print sheets for offline practice** — Use printed sheets for screen-free time (such as weekend mock tests), then mark **Correct / Needs review** back in the app.
 
 ## 🔧 Troubleshooting
 
