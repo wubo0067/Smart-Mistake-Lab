@@ -432,6 +432,24 @@ def init_db(db_path: str | None = None):
         )
     except sqlite3.OperationalError:
         pass
+    # 错题与知识库（sida-agent）会话绑定表：按学生库天然隔离
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS problem_kb_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            file_path TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            title TEXT DEFAULT '',
+            created_at TIMESTAMP,
+            updated_at TIMESTAMP,
+            UNIQUE(file_path, thread_id)
+        )
+    """)
+    try:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_pkb_file_updated ON problem_kb_sessions(file_path, updated_at DESC)"
+        )
+    except sqlite3.OperationalError:
+        pass
     try:
         conn.execute(
             "ALTER TABLE ai_token_total ADD COLUMN cached_tokens INTEGER DEFAULT 0"
@@ -788,8 +806,8 @@ def migrate_existing_paths_to_relative(image_dir: str | None = None) -> int:
             )
             updated += 1
 
-        # 题集明细与作答记录表：同步迁移绝对路径
-        for table_name in ("practice_set_items", "practice_session_answers"):
+        # 题集明细、作答记录与错题知识库会话绑定表：同步迁移绝对路径
+        for table_name in ("practice_set_items", "practice_session_answers", "problem_kb_sessions"):
             try:
                 rows = conn.execute(
                     f"SELECT id, file_path FROM {table_name} WHERE file_path IS NOT NULL"
@@ -2461,3 +2479,103 @@ def create_retry_set_from_session(
         source_type="retry",
         source_set_id=set_id,
     )
+
+
+# --- 错题与知识库（sida-agent）会话绑定 ---
+
+
+def list_problem_kb_sessions(file_path: str) -> list[dict]:
+    """列出某道错题绑定的所有知识库会话（按最近活跃倒序）。"""
+    storage_path = _normalize_set_file_path(file_path)
+    if not storage_path:
+        return []
+    candidates = []
+    seen = set()
+    for c in [storage_path, *_build_path_candidates(file_path)]:
+        norm_c = (c or "").replace("\\", "/")
+        if c and c not in seen:
+            seen.add(c)
+            candidates.append(c)
+        if norm_c and norm_c not in seen:
+            seen.add(norm_c)
+            candidates.append(norm_c)
+
+    placeholders = ",".join("?" for _ in candidates)
+    conn = get_db()
+    rows = conn.execute(
+        f"""
+        SELECT id, file_path, thread_id, title, created_at, updated_at
+        FROM problem_kb_sessions
+        WHERE file_path IN ({placeholders})
+        ORDER BY updated_at DESC, id DESC
+        """,
+        candidates,
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def bind_problem_kb_session(file_path: str, thread_id: str, title: str = "") -> dict:
+    """将某道错题与指定知识库会话 thread_id 绑定或刷新最近活跃时间。"""
+    storage_path = _normalize_set_file_path(file_path)
+    clean_thread = (thread_id or "").strip()
+    if not storage_path:
+        raise ValueError("file_path 不能为空")
+    if not clean_thread:
+        raise ValueError("thread_id 不能为空")
+    clean_title = (title or "").strip()[:80]
+    now = _now()
+
+    conn = get_db()
+    existing = conn.execute(
+        "SELECT id, title, created_at FROM problem_kb_sessions WHERE file_path = ? AND thread_id = ?",
+        (storage_path, clean_thread),
+    ).fetchone()
+    if existing:
+        next_title = clean_title or (existing["title"] or "")
+        conn.execute(
+            "UPDATE problem_kb_sessions SET title = ?, updated_at = ? WHERE id = ?",
+            (next_title, now, existing["id"]),
+        )
+        created_at = existing["created_at"] or now
+        title_out = next_title
+    else:
+        conn.execute(
+            """
+            INSERT INTO problem_kb_sessions (file_path, thread_id, title, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (storage_path, clean_thread, clean_title, now, now),
+        )
+        created_at = now
+        title_out = clean_title
+    conn.commit()
+    conn.close()
+    return {
+        "file_path": storage_path,
+        "thread_id": clean_thread,
+        "title": title_out,
+        "created_at": created_at,
+        "updated_at": now,
+    }
+
+
+def unbind_problem_kb_session(file_path: str, thread_id: str) -> bool:
+    """解除某道错题与指定知识库会话的绑定（不删除知识库上游会话）。"""
+    storage_path = _normalize_set_file_path(file_path)
+    clean_thread = (thread_id or "").strip()
+    if not storage_path or not clean_thread:
+        return False
+    candidates = list(
+        {storage_path, *[c.replace("\\", "/") for c in _build_path_candidates(file_path)], *_build_path_candidates(file_path)}
+    )
+    placeholders = ",".join("?" for _ in candidates)
+    conn = get_db()
+    cur = conn.execute(
+        f"DELETE FROM problem_kb_sessions WHERE thread_id = ? AND file_path IN ({placeholders})",
+        [clean_thread, *candidates],
+    )
+    conn.commit()
+    removed = cur.rowcount > 0
+    conn.close()
+    return removed

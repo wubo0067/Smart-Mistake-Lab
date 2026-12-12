@@ -33,6 +33,7 @@ import {
   computeSetAccuracy,
 } from '../utils/practiceSets.js';
 import { PracticePrintSheet } from './PracticePrintSheet.jsx';
+import { ProblemKbChat } from './ProblemKbChat.jsx';
 
 const SOURCE_META = {
   manual: { label: '手动', cls: 'manual' },
@@ -448,6 +449,9 @@ export function PracticeSetsTab({
   onOpenDetail,
   onOpenPreviewImage,
   onProblemUpdated,
+  AgentAPI,
+  readSSEStream,
+  KbMsgNode,
 }) {
   const [filterSubject, setFilterSubject] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
@@ -473,6 +477,7 @@ export function PracticeSetsTab({
   const [showTagsInTrain, setShowTagsInTrain] = useState(false);
   const [showHint, setShowHint] = useState(false);
   const [showFullSolution, setShowFullSolution] = useState(false);
+  const [showKbInTrain, setShowKbInTrain] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [timerPaused, setTimerPaused] = useState(false);
   const [timerHidden, setTimerHidden] = useState(false);
@@ -564,6 +569,7 @@ export function PracticeSetsTab({
   useEffect(() => {
     setShowHint(false);
     setShowFullSolution(false);
+    setShowKbInTrain(false);
     setShowTagsInTrain(false);
   }, [trainIndex, session?.id]);
 
@@ -1094,16 +1100,25 @@ export function PracticeSetsTab({
                         {showFullSolution ? <EyeOff size={13} /> : <Eye size={13} />}
                         {showFullSolution ? '收起 AI 解析' : '展开完整 AI 解析'}
                       </button>
+                      {AgentAPI && readSSEStream && KbMsgNode && (
+                        <button
+                          type="button"
+                          className={'btn-ghost ps-btn-sm' + (showKbInTrain ? ' ps-active-sol' : '')}
+                          onClick={() => setShowKbInTrain((v) => !v)}
+                        >
+                          ✨ {showKbInTrain ? '收起知识库对话' : '问知识库'}
+                        </button>
+                      )}
                     </div>
 
-                    {!showHint && !showFullSolution && (
+                    {!showHint && !showFullSolution && !showKbInTrain && (
                       <div className="ps-spoiler-mask">
                         <p>已隐藏解题思路与答案，防止剧透</p>
-                        <span>先独立思考作答，再按需点开思路提示或完整解析核对</span>
+                        <span>先独立思考作答，再按需点开思路提示、完整解析或问知识库</span>
                       </div>
                     )}
 
-                    {showHint && !showFullSolution && (
+                    {showHint && !showFullSolution && !showKbInTrain && (
                       <div className="ps-hint-box">
                         {activeHints.map((h, i) => (
                           <div key={i} className="ps-hint-row">
@@ -1114,7 +1129,7 @@ export function PracticeSetsTab({
                       </div>
                     )}
 
-                    {showFullSolution && (
+                    {showFullSolution && !showKbInTrain && (
                       <div className="ps-sol-box">
                         {activeTrainProblem.summary ? (
                           <AiSummaryView
@@ -1126,6 +1141,19 @@ export function PracticeSetsTab({
                         ) : (
                           <div className="ps-center-hint">该题暂无 AI 解析</div>
                         )}
+                      </div>
+                    )}
+
+                    {showKbInTrain && AgentAPI && readSSEStream && KbMsgNode && (
+                      <div className="ps-kb-panel">
+                        <ProblemKbChat
+                          problem={activeTrainProblem}
+                          API={API}
+                          AgentAPI={AgentAPI}
+                          readSSEStream={readSSEStream}
+                          KbMsgNode={KbMsgNode}
+                          compact={true}
+                        />
                       </div>
                     )}
                   </div>

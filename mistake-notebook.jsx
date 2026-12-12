@@ -17,7 +17,13 @@ import {
   moveDraftItem,
   buildDefaultSetName,
 } from './src/utils/practiceSets.js';
+import {
+  stripProblemKbContext,
+  buildTagAskPrompt,
+  buildSelectionAskPrompt,
+} from './src/utils/problemKbChat.js';
 import { PracticeSetsTab, SmartPickModal } from './src/components/PracticeSetsTab.jsx';
+import { FloatingKbChatWindow } from './src/components/ProblemKbChat.jsx';
 import {
   THEME_LIST,
   getThemeMeta,
@@ -376,6 +382,23 @@ const API = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(name ? { session_id: sessionId, name } : { session_id: sessionId }),
     })).json();
+  },
+  // --- 错题与知识库会话绑定 API ---
+  async listProblemKbSessions(filePath) {
+    return (await apiFetch(`/api/problem-kb-sessions?file_path=${encodeURIComponent(filePath)}`)).json();
+  },
+  async bindProblemKbSession(filePath, threadId, title = '') {
+    return (await apiFetch('/api/problem-kb-sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file_path: filePath, thread_id: threadId, title }),
+    })).json();
+  },
+  async unbindProblemKbSession(filePath, threadId) {
+    return (await apiFetch(
+      `/api/problem-kb-sessions?file_path=${encodeURIComponent(filePath)}&thread_id=${encodeURIComponent(threadId)}`,
+      { method: 'DELETE' }
+    )).json();
   },
 };
 
@@ -4417,11 +4440,234 @@ const CSS = `
     box-shadow: none !important; border-radius: 0 !important; padding: 12mm !important;
   }
 }
+
+/* ===== 错题页内嵌知识库伴学对话 ===== */
+.mnb .tag-ask-kb-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--accent-2-ink) !important;
+  opacity: 0.78;
+}
+.mnb .tag-ask-kb-btn:hover { opacity: 1; transform: scale(1.1); }
+.mnb .detail-right-tabs {
+  display: flex; align-items: center; gap: 6px;
+  position: sticky; top: 0; z-index: 12;
+  background: var(--card);
+  border-bottom: 1.5px solid var(--grid);
+  padding: 0 0 8px;
+  margin-bottom: 4px;
+}
+.mnb .detail-right-tab {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 6px 14px; border-radius: 8px;
+  border: 1.5px solid var(--grid);
+  background: var(--paper); color: var(--ink-soft);
+  font-size: 13px; font-weight: 700; cursor: pointer;
+  transition: all .15s ease;
+}
+.mnb .detail-right-tab:hover { border-color: var(--accent-2); color: var(--accent-2-ink); }
+.mnb .detail-right-tab.active {
+  background: var(--accent-2); border-color: var(--accent-2); color: #fff;
+}
+.mnb .detail-right-tab-badge {
+  min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.25); font-size: 11px; font-weight: 800;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.mnb .detail-right-tab:not(.active) .detail-right-tab-badge {
+  background: var(--ai-card-q-bg); color: var(--ai-tag-text);
+}
+.mnb .detail-kb-wrap {
+  flex: 1; min-height: 440px; display: flex; flex-direction: column;
+}
+.mnb .pkb-panel {
+  display: flex; flex-direction: column; flex: 1; min-height: 420px; max-height: 68vh;
+  border: 1.5px solid var(--grid); border-radius: 10px;
+  background: var(--card); overflow: hidden;
+}
+.mnb .pkb-panel.compact { min-height: 320px; max-height: 440px; }
+.mnb .pkb-topbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 8px 10px; border-bottom: 1px solid var(--grid); background: var(--surface-soft);
+}
+.mnb .pkb-sess-controls { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.mnb .pkb-sess-select {
+  flex: 1; min-width: 120px; max-width: 260px;
+  padding: 4px 8px; border-radius: 7px;
+  border: 1px solid var(--panel-border); background: var(--card); color: var(--ink);
+  font-size: 12.5px;
+}
+.mnb .pkb-mini-btn {
+  display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0;
+  padding: 4px 9px; border-radius: 7px;
+  border: 1px solid var(--panel-border); background: var(--card); color: var(--ink);
+  font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.mnb .pkb-mini-btn:hover:not(:disabled) { border-color: var(--accent-2); color: var(--accent-2-ink); }
+.mnb .pkb-ctx-toggle {
+  display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
+  padding: 4px 9px; border-radius: 999px;
+  border: 1px solid var(--grid); background: var(--card); color: var(--ink-soft);
+  font-size: 11.5px; font-weight: 700; cursor: pointer;
+}
+.mnb .pkb-ctx-toggle.active {
+  border-color: var(--accent-2); background: var(--ai-card-bg); color: var(--accent-2-ink);
+}
+.mnb .pkb-quick-bar {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 7px 10px; border-bottom: 1px dashed var(--grid); background: var(--paper);
+}
+.mnb .pkb-quick-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 9px; border-radius: 999px;
+  border: 1px solid var(--tag-border); background: var(--tag-bg); color: var(--tag-text);
+  font-size: 11.5px; font-weight: 600; cursor: pointer;
+}
+.mnb .pkb-quick-chip.primary {
+  border-color: var(--accent-2); background: var(--ai-card-bg); color: var(--accent-2-ink); font-weight: 700;
+}
+.mnb .pkb-quick-chip:hover:not(:disabled) { filter: brightness(0.96); }
+.mnb .pkb-quick-chip:disabled { opacity: 0.5; cursor: default; }
+.mnb .pkb-messages {
+  flex: 1; overflow-y: auto; padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 14px;
+}
+.mnb .pkb-empty {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; gap: 6px; padding: 30px 16px; color: var(--ink-soft);
+}
+.mnb .pkb-empty p { margin: 2px 0 0; font-size: 14px; font-weight: 700; color: var(--ink); }
+.mnb .pkb-empty span { font-size: 12.5px; max-width: 340px; line-height: 1.55; }
+.mnb .pkb-error { margin: 0 10px 6px; }
+.mnb .pkb-composer {
+  display: flex; gap: 8px; align-items: flex-end;
+  padding: 8px 10px; border-top: 1px solid var(--grid); background: var(--surface-soft);
+}
+.mnb .pkb-input { min-height: 52px; max-height: 120px; font-size: 13.5px; }
+.mnb .pkb-send-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 9px 14px; border-radius: 9px; border: none; flex-shrink: 0;
+  background: var(--accent-2); color: #fff; font-size: 13px; font-weight: 700; cursor: pointer;
+}
+.mnb .pkb-send-btn.stop { background: var(--margin); }
+.mnb .pkb-send-btn:disabled { opacity: 0.45; cursor: default; }
+.mnb .kb-ctx-pill {
+  margin-top: 5px; font-size: 11.5px; color: var(--ink-soft);
+}
+.mnb .kb-ctx-pill summary {
+  display: inline-block; cursor: pointer; padding: 1px 7px; border-radius: 999px;
+  background: var(--surface-muted); border: 1px solid var(--grid);
+}
+.mnb .kb-ctx-pill pre {
+  margin: 6px 0 0; padding: 8px 10px; border-radius: 7px;
+  background: var(--paper); border: 1px dashed var(--grid);
+  font-family: inherit; font-size: 12px; line-height: 1.55; white-space: pre-wrap;
+}
+.mnb .kb-msg-actions { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
+.mnb .pkb-excerpt-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 10px; border-radius: 6px;
+  border: 1px solid var(--accent-2); background: var(--card); color: var(--accent-2-ink);
+  font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.mnb .pkb-excerpt-btn:hover { background: var(--ai-card-bg); }
+.mnb .pkb-excerpt-btn.done {
+  border-color: #2E9E5B; background: rgba(46, 158, 91, 0.14); color: #166534;
+}
+.mnb .ps-kb-panel { margin-top: 8px; }
+
+/* 错题详情顶栏「问知识库」按钮 */
+.mnb .detail-header-kb-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 11px; border-radius: 999px;
+  border: 1.5px solid var(--accent-2);
+  background: var(--card); color: var(--accent-2-ink);
+  font-size: 12.5px; font-weight: 700; cursor: pointer;
+  transition: all .15s ease; white-space: nowrap;
+}
+.mnb .detail-header-kb-btn:hover { background: var(--ai-card-bg); }
+.mnb .detail-header-kb-btn.active {
+  background: var(--accent-2); color: #fff;
+}
+.mnb .detail-header-kb-btn:not(.active) .detail-right-tab-badge {
+  background: var(--ai-card-q-bg); color: var(--ai-tag-text);
+}
+
+/* 独立透明可穿透、可拖动与 8 方向缩放的悬浮知识库窗 */
+.mnb .pkb-float-layer {
+  position: fixed; inset: 0; z-index: 9300;
+  pointer-events: none;
+}
+.mnb .pkb-float-window {
+  position: fixed;
+  pointer-events: auto;
+  display: flex; flex-direction: column;
+  background: var(--card);
+  border: 2px solid var(--accent-2);
+  border-radius: 12px;
+  box-shadow: 0 18px 46px rgba(15, 23, 42, 0.28);
+  overflow: hidden;
+}
+.mnb .pkb-float-window.moving { user-select: none; }
+.mnb .pkb-float-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px 8px 12px;
+  background: var(--surface-soft);
+  border-bottom: 1.5px solid var(--grid);
+  cursor: move; user-select: none; flex-shrink: 0;
+}
+.mnb .pkb-float-title-area {
+  display: inline-flex; align-items: center; gap: 6px;
+  min-width: 0; flex: 1; color: var(--accent-2-ink);
+}
+.mnb .pkb-float-title { font-size: 13.5px; font-weight: 800; white-space: nowrap; }
+.mnb .pkb-float-subtitle {
+  font-size: 12px; font-weight: 500; color: var(--ink-soft);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mnb .pkb-float-controls { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.mnb .pkb-float-snap-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 2px 7px; height: 24px; border-radius: 6px;
+  border: 1px solid var(--grid); background: var(--card); color: var(--ink-soft);
+  font-size: 11.5px; font-weight: 700; cursor: pointer;
+}
+.mnb .pkb-float-snap-btn.icon { width: 24px; padding: 0; }
+.mnb .pkb-float-snap-btn:hover { border-color: var(--accent-2); color: var(--accent-2-ink); }
+.mnb .pkb-float-snap-btn.close:hover { border-color: var(--margin); color: var(--margin); }
+.mnb .pkb-float-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.mnb .pkb-float-window .pkb-panel {
+  border: none; border-radius: 0; max-height: none; min-height: 0; flex: 1;
+}
+
+/* 8 方向缩放手柄 */
+.mnb .pkb-float-resize-handle { position: absolute; z-index: 6; }
+.mnb .pkb-float-resize-handle.n { top: -3px; left: 10px; right: 10px; height: 7px; cursor: ns-resize; }
+.mnb .pkb-float-resize-handle.s { bottom: -3px; left: 10px; right: 10px; height: 7px; cursor: ns-resize; }
+.mnb .pkb-float-resize-handle.e { right: -3px; top: 10px; bottom: 10px; width: 7px; cursor: ew-resize; }
+.mnb .pkb-float-resize-handle.w { left: -3px; top: 10px; bottom: 10px; width: 7px; cursor: ew-resize; }
+.mnb .pkb-float-resize-handle.nw { top: -4px; left: -4px; width: 12px; height: 12px; cursor: nwse-resize; }
+.mnb .pkb-float-resize-handle.ne { top: -4px; right: -4px; width: 12px; height: 12px; cursor: nesw-resize; }
+.mnb .pkb-float-resize-handle.sw { bottom: -4px; left: -4px; width: 12px; height: 12px; cursor: nesw-resize; }
+.mnb .pkb-float-resize-handle.se { bottom: -4px; right: -4px; width: 14px; height: 14px; cursor: nwse-resize; }
+
+/* AI 思路划词即问气泡 */
+.mnb .ai-sel-ask-pill {
+  position: fixed; z-index: 9400;
+  transform: translate(-50%, -100%);
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 5px 12px; border-radius: 999px;
+  border: 1.5px solid var(--accent-2);
+  background: var(--accent-2); color: #fff;
+  font-size: 12.5px; font-weight: 700; cursor: pointer;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.24);
+  white-space: nowrap;
+}
+.mnb .ai-sel-ask-pill:hover { filter: brightness(1.06); }
 `;
 
 // ============== TAG PILL (with inline editing) ==============
 
-function TagPill({ tag, onDelete, onEdit }) {
+function TagPill({ tag, onDelete, onEdit, onAskKb }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(tag);
   const inputRef = useRef(null);
@@ -4459,6 +4705,19 @@ function TagPill({ tag, onDelete, onEdit }) {
   return (
     <span className="tag-pill editable" onDoubleClick={() => setEditing(true)}>
       {tag}
+      {onAskKb && (
+        <button
+          type="button"
+          className="tag-ask-kb-btn"
+          onClick={(e) => {
+            e.stopPropagation();
+            onAskKb(tag);
+          }}
+          title={`向知识库查询「${tag}」`}
+        >
+          <Sparkles size={10} />
+        </button>
+      )}
       <button onClick={() => setEditing(true)} title="编辑"><Edit3 size={10} /></button>
       <button onClick={() => onDelete(tag)} title="删除"><X size={11} /></button>
     </span>
@@ -5752,11 +6011,12 @@ function splitKbAnswer(text) {
 
 // 单条消息（用户提问 / 知识库回答）的渲染；供轮次分组使用
 // memo：输入框敲字会重渲染整个 KbChat，消息对象引用未变时跳过，避免全量重排 markdown
-const KbMsgNode = React.memo(function KbMsgNode({ m }) {
+const KbMsgNode = React.memo(function KbMsgNode({ m, extraActions = null }) {
   // 关联教材原图：点缩略图放大，左右方向键 / 箭头翻页（-1 = 预览关闭）
   const [previewIdx, setPreviewIdx] = useState(-1);
   const isAssistant = m.role === 'assistant';
   const split = isAssistant ? splitKbAnswer(m.content) : { body: m.content, images: [] };
+  const userParts = !isAssistant ? stripProblemKbContext(m.content) : null;
   const images = split.images;
   return (
     <div className={'kb-msg ' + m.role}>
@@ -5764,9 +6024,19 @@ const KbMsgNode = React.memo(function KbMsgNode({ m }) {
       {isAssistant && m.thinking ? (
         <details className="kb-thinking"><summary>思考过程</summary><div>{m.thinking}</div></details>
       ) : null}
-      {isAssistant
-        ? <KbMarkdown text={split.body} />
-        : <div className="kb-msg-user">{m.content}</div>}
+      {isAssistant ? (
+        <KbMarkdown text={split.body} />
+      ) : (
+        <>
+          <div className="kb-msg-user">{userParts.displayQuestion}</div>
+          {userParts.contextBlock && (
+            <details className="kb-ctx-pill">
+              <summary>📎 已附带错题背景</summary>
+              <pre>{userParts.contextBlock}</pre>
+            </details>
+          )}
+        </>
+      )}
       {m._streaming && !m.content && <span className="kb-streaming-hint"><Loader2 size={12} className="spin" /> 生成中…</span>}
       {isAssistant && images.length > 0 && (
         <div className="kb-textbook-images">
@@ -5786,6 +6056,9 @@ const KbMsgNode = React.memo(function KbMsgNode({ m }) {
       )}
       {m.meta && (m.meta.subject || m.meta.concept) && (
         <div className="kb-msg-meta">学科：{m.meta.subject || '—'}{m.meta.concept ? ` · 概念：${m.meta.concept}` : ''}</div>
+      )}
+      {isAssistant && extraActions && (
+        <div className="kb-msg-actions">{extraActions}</div>
       )}
       {isAssistant && previewIdx >= 0 && images[previewIdx] && (
         <ZoomableImagePreview
@@ -6605,6 +6878,14 @@ export default function App() {
   const [smartPickOpen, setSmartPickOpen] = useState(false);
   const [smartPickSubject, setSmartPickSubject] = useState('');
 
+  // --- 错题页独立悬浮知识库对话窗 & AI 思路划词即问 ---
+  const [detailKbOpen, setDetailKbOpen] = useState(false);
+  const [detailKbPendingAsk, setDetailKbPendingAsk] = useState(null);
+  const [detailKbBoundCount, setDetailKbBoundCount] = useState(0);
+  const [solutionEditorVersion, setSolutionEditorVersion] = useState(0);
+  const [aiSelAsk, setAiSelAsk] = useState(null); // { text, x, y }
+  const aiSelBoxRef = useRef(null);
+
   // --- Knowledge points cache & Tag Manager (配置&统计 tab) ---
   const [kpCache, setKpCache] = useState({});
   const kpLoadingRef = useRef(new Set());
@@ -6881,6 +7162,8 @@ export default function App() {
     setTimelineHasMore(true);
     setTokenStats(null);
     setDetail(null);
+    setDetailKbOpen(false);
+    setAiSelAsk(null);
     setPracticeSets([]);
     setPracticeSetsLoaded(false);
     setActivePracticeSetId(null);
@@ -7915,6 +8198,10 @@ export default function App() {
     setDetailMastery(p.mastery || 'unfamiliar');
     setDetailDifficulty(typeof p.difficulty === 'number' ? p.difficulty : 3);
     setDetailPracticeCount(p.practice_count || 0);
+    setDetailKbPendingAsk(null);
+    setDetailKbBoundCount(0);
+    setSolutionEditorVersion(0);
+    setAiSelAsk(null);
     solutionTextRef.current = sol.text || '';
     solutionHtmlRef.current = getInitialSolutionHtml(sol);
     setSolutionImages(Array.isArray(sol.images) ? sol.images : []);
@@ -7982,6 +8269,8 @@ export default function App() {
     activeDetailPathRef.current = null;
     detailAnalyzeSeqRef.current += 1;
     setDetail(null);
+    setDetailKbOpen(false);
+    setAiSelAsk(null);
     setPreviewSolutionImage(null);
     setDetailModalOffset({ x: 0, y: 0 });
     // 从相似列表点开的详情：关闭后回到相似列表（结果仍在），而不是直接回错题库页
@@ -10084,6 +10373,9 @@ export default function App() {
               }
             }}
             onProblemUpdated={handleProblemUpdatedFromSet}
+            AgentAPI={AgentAPI}
+            readSSEStream={readSSEStream}
+            KbMsgNode={KbMsgNode}
           />
         )}
 
@@ -10342,6 +10634,20 @@ export default function App() {
                       最近练习 {formatTime(detail.last_practiced_at)}
                     </span>
                   )}
+                  <button
+                    type="button"
+                    className={'detail-header-kb-btn' + (detailKbOpen ? ' active' : '')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setDetailKbOpen((v) => !v);
+                    }}
+                    title="打开独立悬浮知识库对话窗（可拖动缩放，不遮挡 AI 解题步骤）"
+                  >
+                    <Sparkles size={13} /> 问知识库
+                    {detailKbBoundCount > 0 && (
+                      <span className="detail-right-tab-badge">{detailKbBoundCount}</span>
+                    )}
+                  </button>
                   {isCustomDetailLayout && (
                     <button
                       type="button"
@@ -10396,7 +10702,19 @@ export default function App() {
                       </div>
                       <div className="tag-flow">
                         {(detail.tags || []).map((t) => (
-                          <TagPill key={t} tag={t} onDelete={removeDetailTag} onEdit={editDetailTag} />
+                          <TagPill
+                            key={t}
+                            tag={t}
+                            onDelete={removeDetailTag}
+                            onEdit={editDetailTag}
+                            onAskKb={(tag) => {
+                              setDetailKbOpen(true);
+                              setDetailKbPendingAsk({
+                                id: `${Date.now()}-${Math.random()}`,
+                                question: buildTagAskPrompt(tag, detail.subject || activeSubject),
+                              });
+                            }}
+                          />
                         ))}
                         {(detail.tags || []).length === 0 && (
                           <span style={{ fontSize: 12.5, color: 'var(--ink-soft)' }}>还没有标签</span>
@@ -10469,8 +10787,42 @@ export default function App() {
                     onDoubleClick={() => setDetailSplitRatio(DEFAULT_SPLIT_RATIO)}
                   />
 
-                  {/* 右栏：AI 思路 + 我的解答 + 默认折叠的 AI 题干提取 */}
-                  <div className="detail-content">
+                  {/* 右栏：纯净展示 AI 思路 + 我的解答 + 默认折叠的 AI 题干提取（支持划词即问知识库） */}
+                  <div
+                    className="detail-content"
+                    onScroll={() => { if (aiSelAsk) setAiSelAsk(null); }}
+                  >
+                    <div
+                      ref={aiSelBoxRef}
+                      onMouseUp={() => {
+                        if (typeof window === 'undefined') return;
+                        const sel = window.getSelection();
+                        if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+                          setAiSelAsk(null);
+                          return;
+                        }
+                        const text = String(sel.toString() || '').trim();
+                        if (text.length < 2 || text.length > 180) {
+                          setAiSelAsk(null);
+                          return;
+                        }
+                        const box = aiSelBoxRef.current;
+                        if (box && sel.anchorNode && !box.contains(sel.anchorNode)) {
+                          setAiSelAsk(null);
+                          return;
+                        }
+                        const rect = sel.getRangeAt(0).getBoundingClientRect();
+                        if (!rect || (rect.width === 0 && rect.height === 0)) {
+                          setAiSelAsk(null);
+                          return;
+                        }
+                        setAiSelAsk({
+                          text,
+                          x: Math.max(80, Math.min(window.innerWidth - 80, rect.left + rect.width / 2)),
+                          y: Math.max(48, rect.top - 10),
+                        });
+                      }}
+                    >
                     {detail.summary ? (
                       <AiSummaryView
                         summary={detail.summary}
@@ -10483,6 +10835,7 @@ export default function App() {
                         暂无 AI 解题思路，可在下方点击「AI 重新分析」生成
                       </div>
                     )}
+                    </div>
 
                     <div className="detail-card detail-solution-card">
                       <div className="detail-card-head">
@@ -10503,7 +10856,7 @@ export default function App() {
                         style={{ display: 'none' }}
                       />
                       <SolutionRichEditor
-                        problemKey={detail.file_path}
+                        problemKey={`${detail.file_path}::${solutionEditorVersion}`}
                         initialHtml={solutionHtmlRef.current}
                         onContentChange={({ text, html }) => {
                           solutionTextRef.current = text;
@@ -10975,6 +11328,56 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* 独立透明可拖动/缩放的知识库伴学悬浮窗（不遮挡右侧 AI 思路与我的解答） */}
+      {detail && (
+        <FloatingKbChatWindow
+          open={detailKbOpen}
+          onClose={() => setDetailKbOpen(false)}
+          problem={detail}
+          API={API}
+          AgentAPI={AgentAPI}
+          readSSEStream={readSSEStream}
+          KbMsgNode={KbMsgNode}
+          pendingAsk={detailKbPendingAsk}
+          onClearPendingAsk={() => setDetailKbPendingAsk(null)}
+          onBindingCountChange={setDetailKbBoundCount}
+          onExcerptToSolution={(excerptHtml) => {
+            const prevHtml = solutionHtmlRef.current || '';
+            const sep = prevHtml.trim() ? '<div><br></div>' : '';
+            const nextHtml = `${prevHtml}${sep}${excerptHtml}`;
+            solutionHtmlRef.current = nextHtml;
+            solutionTextRef.current = solutionHtmlToPlainText(nextHtml);
+            setSolutionEditorVersion((v) => v + 1);
+            setDetailDirty(true);
+            setAutoSaveToast('📌 已实时摘录到右侧「我的解答」，记得点击保存修改');
+          }}
+        />
+      )}
+
+      {/* AI 思路划词即问浮窗按钮 */}
+      {detail && aiSelAsk && (
+        <button
+          type="button"
+          className="ai-sel-ask-pill"
+          style={{ left: aiSelAsk.x, top: aiSelAsk.y }}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            const q = buildSelectionAskPrompt(aiSelAsk.text, detail.subject || activeSubject);
+            setAiSelAsk(null);
+            if (q) {
+              setDetailKbOpen(true);
+              setDetailKbPendingAsk({
+                id: `${Date.now()}-${Math.random()}`,
+                question: q,
+              });
+            }
+          }}
+          title="带着选中的内容向知识库提问"
+        >
+          <Sparkles size={12} /> 问知识库
+        </button>
       )}
 
       {/* 解答图片预览（支持左右箭头翻页浏览原题与多张解答图片） */}

@@ -1262,6 +1262,36 @@ def api_retry_wrong_practice_set(set_id: int, data: dict):
     return {"set": pset}
 
 
+# ============== 错题与知识库会话绑定 ==============
+
+
+@app.get("/api/problem-kb-sessions")
+def api_list_problem_kb_sessions(file_path: str = Query(...)):
+    return {"sessions": db.list_problem_kb_sessions(file_path)}
+
+
+@app.post("/api/problem-kb-sessions")
+def api_bind_problem_kb_session(data: dict):
+    try:
+        binding = db.bind_problem_kb_session(
+            file_path=data.get("file_path", ""),
+            thread_id=data.get("thread_id", ""),
+            title=data.get("title", ""),
+        )
+        return {"binding": binding}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.delete("/api/problem-kb-sessions")
+def api_unbind_problem_kb_session(
+    file_path: str = Query(...),
+    thread_id: str = Query(...),
+):
+    removed = db.unbind_problem_kb_session(file_path, thread_id)
+    return {"status": "ok", "removed": removed}
+
+
 @app.post("/api/solution-image")
 def upload_solution_image(data: dict):
     file_path = data.get("file_path", "")
