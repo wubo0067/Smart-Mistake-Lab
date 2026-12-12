@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
-import { X, Plus, Search, Loader2, Sparkles, Trash2, BookOpen, AlertCircle, RefreshCw, FolderOpen, Settings, Edit3, Check, ChevronLeft, ChevronRight, ChevronDown, Target, History, ZoomIn, ZoomOut, Maximize, Maximize2, Minimize2, RotateCcw, RotateCw, Send, Square, MessageSquare, Upload, Activity, FileText, Link2, Images, Bold, Highlighter, Eraser } from 'lucide-react';
+import { X, Plus, Search, Loader2, Sparkles, Trash2, BookOpen, AlertCircle, RefreshCw, FolderOpen, Settings, Edit3, Check, ChevronLeft, ChevronRight, ChevronDown, Target, History, ZoomIn, ZoomOut, Maximize, Maximize2, Minimize2, RotateCcw, RotateCw, Send, Square, MessageSquare, Upload, Activity, FileText, Link2, Images, Bold, Highlighter, Eraser, Layers, Wand2, ListChecks, ArrowUp, ArrowDown } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -8,6 +8,16 @@ import 'katex/dist/katex.min.css';
 import { canonicalTagKey, filterAndSortTags, splitHighlightSegments } from './src/utils/tagSearch.js';
 import { parseSummary, normalizeMathDelimiters, isCircledStepNum } from './src/utils/summaryFormat.js';
 import { rehypeKbStructure } from './src/utils/kbFormat.js';
+import {
+  loadDraftBasket,
+  saveDraftBasket,
+  toggleDraftItem,
+  addDraftItems,
+  removeDraftItems,
+  moveDraftItem,
+  buildDefaultSetName,
+} from './src/utils/practiceSets.js';
+import { PracticeSetsTab, SmartPickModal } from './src/components/PracticeSetsTab.jsx';
 import {
   THEME_LIST,
   getThemeMeta,
@@ -280,7 +290,93 @@ const API = {
     const sid = getStudentId();
     const sidQ = sid ? `&sid=${encodeURIComponent(sid)}` : '';
     return `/api/image-file?path=${encodeURIComponent(filePath)}${sidQ}`;
-  }
+  },
+  // --- 题集（组题与多轮训练）API ---
+  async listPracticeSets(params = {}) {
+    const qs = new URLSearchParams();
+    if (params.subject) qs.set('subject', params.subject);
+    if (params.q) qs.set('q', params.q);
+    if (params.status) qs.set('status', params.status);
+    if (params.includeArchived) qs.set('include_archived', '1');
+    const qsStr = qs.toString();
+    return (await apiFetch('/api/practice-sets' + (qsStr ? `?${qsStr}` : ''))).json();
+  },
+  async createPracticeSet(payload) {
+    return (await apiFetch('/api/practice-sets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })).json();
+  },
+  async getPracticeSet(setId) {
+    return (await apiFetch(`/api/practice-sets/${encodeURIComponent(setId)}`)).json();
+  },
+  async updatePracticeSet(setId, payload) {
+    return (await apiFetch(`/api/practice-sets/${encodeURIComponent(setId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })).json();
+  },
+  async addPracticeSetItems(setId, filePaths) {
+    return (await apiFetch(`/api/practice-sets/${encodeURIComponent(setId)}/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file_paths: filePaths }),
+    })).json();
+  },
+  async removePracticeSetItem(setId, filePath) {
+    return (await apiFetch(
+      `/api/practice-sets/${encodeURIComponent(setId)}/items?file_path=${encodeURIComponent(filePath)}`,
+      { method: 'DELETE' }
+    )).json();
+  },
+  async cleanupMissingSetItems(setId) {
+    return (await apiFetch(
+      `/api/practice-sets/${encodeURIComponent(setId)}/items?cleanup_missing=true`,
+      { method: 'DELETE' }
+    )).json();
+  },
+  async deletePracticeSet(setId) {
+    return (await apiFetch(`/api/practice-sets/${encodeURIComponent(setId)}`, {
+      method: 'DELETE',
+    })).json();
+  },
+  async startPracticeSession(setId, forceNew = false) {
+    return (await apiFetch(`/api/practice-sets/${encodeURIComponent(setId)}/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force_new: Boolean(forceNew) }),
+    })).json();
+  },
+  async recordPracticeAnswer(sessionId, payload) {
+    return (await apiFetch(`/api/practice-sets/sessions/${encodeURIComponent(sessionId)}/answer`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })).json();
+  },
+  async updatePracticeDuration(sessionId, durationSec) {
+    return (await apiFetch(`/api/practice-sets/sessions/${encodeURIComponent(sessionId)}/duration`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ duration_sec: durationSec }),
+    })).json();
+  },
+  async finishPracticeSession(sessionId, durationSec) {
+    return (await apiFetch(`/api/practice-sets/sessions/${encodeURIComponent(sessionId)}/finish`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(durationSec != null ? { duration_sec: durationSec } : {}),
+    })).json();
+  },
+  async retryWrongPracticeSet(setId, sessionId, name) {
+    return (await apiFetch(`/api/practice-sets/${encodeURIComponent(setId)}/retry-wrong`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(name ? { session_id: sessionId, name } : { session_id: sessionId }),
+    })).json();
+  },
 };
 
 // ============== 本机文件系统 API（仅用于「选择文件」控件） ==============
@@ -3670,6 +3766,657 @@ const CSS = `
     transparent 0 42%, rgba(226, 234, 246, 0.4) 42% 54%,
     transparent 54% 72%, rgba(226, 234, 246, 0.4) 72% 84%, transparent 84%);
 }
+
+/* ===== 组题模式 & 题集训练（Practice Sets）===== */
+.mnb .pick-mode-btn,
+.mnb .smart-pick-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 6px 12px; border-radius: 8px;
+  border: 1.5px solid var(--accent-2);
+  background: var(--card); color: var(--accent-2-ink);
+  font-size: 13px; font-weight: 700; cursor: pointer;
+  transition: all .15s ease;
+}
+.mnb .pick-mode-btn:hover,
+.mnb .smart-pick-btn:hover {
+  background: var(--ai-card-bg);
+}
+.mnb .pick-mode-btn.active {
+  background: var(--accent-2); color: #fff;
+}
+.mnb .date-section-pick-btn {
+  margin-left: auto;
+  padding: 2px 10px; border-radius: 999px;
+  border: 1px solid var(--accent-2);
+  background: var(--card); color: var(--accent-2-ink);
+  font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.mnb .date-section-pick-btn:hover { background: var(--ai-card-bg); }
+.mnb .card.selectable { cursor: pointer; position: relative; }
+.mnb .card.selectable.selected {
+  border-color: var(--accent-2);
+  box-shadow: 0 0 0 2.5px var(--accent-2), 0 8px 20px var(--shadow);
+}
+.mnb .card-pick-badge {
+  position: absolute; top: 8px; left: 8px; z-index: 4;
+  min-width: 24px; height: 24px; padding: 0 6px;
+  border-radius: 999px;
+  border: 2px solid var(--accent-2);
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--accent-2-ink);
+  font-size: 11.5px; font-weight: 800;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.mnb .card-pick-badge.checked {
+  background: var(--accent-2); color: #fff; border-color: #fff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+}
+.mnb .card-pick-detail-btn {
+  position: absolute; top: 8px; right: 8px; z-index: 4;
+  padding: 2px 8px; border-radius: 6px;
+  border: 1px solid var(--panel-border);
+  background: rgba(255, 255, 255, 0.92); color: #1f2937;
+  font-size: 11px; font-weight: 700; cursor: pointer;
+}
+.mnb .card-pick-detail-btn:hover { background: var(--accent-2); color: #fff; border-color: var(--accent-2); }
+
+/* 错题库底部悬浮组题篮 */
+.mnb .library-main.has-pick-dock {
+  padding-bottom: 92px;
+}
+.mnb .pick-basket-dock {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  width: min(980px, calc(100vw - 40px));
+  z-index: 800;
+  background: var(--card);
+  border: 2px solid var(--accent-2);
+  border-radius: 14px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.22);
+  overflow: hidden;
+}
+.mnb .pick-basket-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap;
+  padding: 10px 16px;
+}
+.mnb .pick-basket-summary {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  font-size: 13.5px; color: var(--ink);
+}
+.mnb .pick-basket-thumbs {
+  display: inline-flex; align-items: center; gap: 4px;
+}
+.mnb .pick-basket-thumbs img {
+  width: 28px; height: 28px; object-fit: cover;
+  border-radius: 5px; border: 1px solid var(--grid); background: var(--img-frame-bg);
+}
+.mnb .pick-basket-actions {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.mnb .pick-basket-append-select {
+  padding: 5px 8px; border-radius: 7px;
+  border: 1.5px solid var(--panel-border);
+  background: var(--paper); color: var(--ink); font-size: 12.5px;
+}
+.mnb .pick-basket-drawer {
+  border-top: 1px dashed var(--grid);
+  max-height: 220px; overflow-y: auto;
+  padding: 10px 16px;
+  display: flex; flex-direction: column; gap: 6px;
+  background: var(--surface-soft);
+}
+.mnb .pick-basket-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 5px 8px; border-radius: 8px;
+  background: var(--card); border: 1px solid var(--grid);
+}
+.mnb .pick-basket-row img {
+  width: 38px; height: 30px; object-fit: cover; border-radius: 4px;
+}
+.mnb .pick-basket-row-title {
+  flex: 1; min-width: 0; font-size: 13px; color: var(--ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* 题集主页面布局 */
+.mnb .ps-panel { padding: 0; overflow: hidden; }
+.mnb .ps-layout {
+  display: flex; min-height: calc(100vh - 205px); max-height: calc(100vh - 150px);
+}
+.mnb .ps-sidebar {
+  width: 300px; flex-shrink: 0;
+  border-right: 1.5px solid var(--grid);
+  background: var(--surface-soft);
+  display: flex; flex-direction: column; gap: 9px;
+  padding: 14px 12px; overflow: hidden;
+}
+.mnb .ps-sidebar-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+}
+.mnb .ps-sidebar-title {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 15px; font-weight: 800; color: var(--ink);
+}
+.mnb .ps-sidebar-actions { display: inline-flex; gap: 5px; }
+.mnb .ps-mini-btn {
+  display: inline-flex; align-items: center; gap: 3px;
+  padding: 4px 8px; border-radius: 7px;
+  border: 1px solid var(--panel-border); background: var(--card);
+  color: var(--ink); font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.mnb .ps-mini-btn.primary {
+  background: var(--accent-2); border-color: var(--accent-2); color: #fff;
+}
+.mnb .ps-sidebar-search {
+  position: relative; display: flex; align-items: center;
+}
+.mnb .ps-search-icon {
+  position: absolute; left: 9px; color: var(--pencil); pointer-events: none;
+}
+.mnb .ps-sidebar-search input {
+  width: 100%; padding: 6px 26px 6px 28px;
+  border: 1.5px solid var(--grid); border-radius: 8px;
+  background: var(--card); color: var(--ink); font-size: 12.5px;
+}
+.mnb .ps-clear-x {
+  position: absolute; right: 6px; border: none; background: transparent;
+  color: var(--ink-soft); cursor: pointer; padding: 2px;
+}
+.mnb .ps-filter-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+.mnb .ps-filter-pills.subtle .ps-chip { font-size: 11px; padding: 2px 7px; }
+.mnb .ps-chip {
+  padding: 3px 9px; border-radius: 999px;
+  border: 1px solid var(--grid); background: var(--card);
+  color: var(--ink-soft); font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.mnb .ps-chip.active {
+  background: var(--accent-2); border-color: var(--accent-2); color: #fff;
+}
+.mnb .ps-set-list {
+  flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 7px;
+  padding-right: 2px;
+}
+.mnb .ps-set-card {
+  text-align: left; width: 100%;
+  padding: 10px 11px; border-radius: 10px;
+  border: 1.5px solid var(--grid); background: var(--card);
+  color: var(--ink); cursor: pointer; transition: all .15s ease;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.mnb .ps-set-card:hover { border-color: var(--accent-2); }
+.mnb .ps-set-card.active {
+  border-color: var(--accent-2);
+  background: var(--ai-card-bg);
+  box-shadow: 0 3px 10px var(--shadow);
+}
+.mnb .ps-set-card-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+}
+.mnb .ps-set-card-name {
+  font-size: 13.5px; font-weight: 700; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mnb .ps-status-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.mnb .ps-status-dot.not-started { background: #94a3b8; }
+.mnb .ps-status-dot.in-progress { background: #f59e0b; }
+.mnb .ps-status-dot.completed { background: #22c55e; }
+.mnb .ps-set-card-badges {
+  display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 11px;
+}
+.mnb .ps-subj-badge {
+  padding: 1px 6px; border-radius: 5px;
+  background: var(--tag-bg); border: 1px solid var(--tag-border); color: var(--tag-text);
+  font-size: 11px; font-weight: 700;
+}
+.mnb .ps-subj-badge.lg { font-size: 12px; padding: 2px 9px; }
+.mnb .ps-src-badge {
+  padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 700;
+}
+.mnb .ps-src-badge.manual { background: var(--surface-muted); color: var(--ink-soft); }
+.mnb .ps-src-badge.smart { background: var(--ai-card-q-bg); color: var(--ai-tag-text); }
+.mnb .ps-src-badge.retry { background: var(--ai-sub-badge-bg); color: var(--ai-sub-badge-text); border: 1px solid var(--ai-sub-badge-border); }
+.mnb .ps-set-progress-row { display: flex; align-items: center; gap: 8px; }
+.mnb .ps-progress-bar {
+  flex: 1; height: 5px; border-radius: 999px; background: var(--grid); overflow: hidden;
+}
+.mnb .ps-progress-fill { height: 100%; background: var(--accent-2); border-radius: 999px; }
+.mnb .ps-progress-text { font-size: 11px; font-weight: 700; color: var(--accent-2-ink); }
+.mnb .ps-set-card-date { font-size: 11px; color: var(--ink-soft); }
+
+/* 右侧主区 */
+.mnb .ps-main {
+  flex: 1; min-width: 0; overflow-y: auto; padding: 18px 22px; position: relative;
+}
+.mnb .ps-toast {
+  position: sticky; top: 0; z-index: 10; margin-bottom: 10px;
+  padding: 7px 14px; border-radius: 8px;
+  background: var(--accent-2); color: #fff; font-size: 13px; font-weight: 600;
+  width: fit-content; box-shadow: 0 4px 12px var(--shadow);
+}
+.mnb .ps-empty-side, .mnb .ps-empty-main {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; color: var(--ink-soft); gap: 8px; padding: 28px 16px;
+}
+.mnb .ps-empty-main { min-height: 420px; }
+.mnb .ps-empty-main h3 { margin: 4px 0 0; color: var(--ink); font-size: 19px; }
+.mnb .ps-empty-actions { display: flex; gap: 10px; margin-top: 8px; }
+.mnb .ps-center-hint {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 28px 12px; color: var(--ink-soft); font-size: 13.5px;
+}
+.mnb .ps-muted { color: var(--ink-soft); font-size: 12px; }
+.mnb .ps-ml-auto { margin-left: auto; }
+.mnb .ps-error-bar {
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 12px; border-radius: 8px;
+  background: rgba(214, 69, 69, 0.10); color: var(--margin); font-size: 13px;
+}
+.mnb .ps-icon-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; border-radius: 6px;
+  border: 1px solid var(--grid); background: var(--card); color: var(--ink-soft);
+  cursor: pointer;
+}
+.mnb .ps-icon-btn:hover:not(:disabled) { border-color: var(--accent-2); color: var(--accent-2-ink); }
+.mnb .ps-icon-btn.danger:hover:not(:disabled) { border-color: var(--margin); color: var(--margin); }
+.mnb .ps-icon-btn:disabled { opacity: 0.4; cursor: default; }
+.mnb .ps-btn-sm { padding: 6px 12px; font-size: 12.5px; }
+.mnb .ps-btn-xs { padding: 4px 9px; font-size: 12px; }
+.mnb .ps-danger-btn:hover { border-color: var(--margin); color: var(--margin); }
+
+/* 总览视图 */
+.mnb .ps-ov-header {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 14px; flex-wrap: wrap;
+  padding-bottom: 14px; border-bottom: 1.5px dashed var(--grid); margin-bottom: 14px;
+}
+.mnb .ps-ov-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mnb .ps-ov-title-row h2 { margin: 0; font-size: 20px; color: var(--ink); }
+.mnb .ps-ov-desc { margin: 6px 0 0; font-size: 13px; color: var(--ink-soft); }
+.mnb .ps-ov-meta { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 6px; font-size: 12px; color: var(--ink-soft); }
+.mnb .ps-ov-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mnb .ps-edit-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mnb .ps-missing-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 12px; border-radius: 8px; margin-bottom: 12px;
+  background: var(--kb-warn-bg); border: 1px solid var(--kb-warn-border); color: var(--kb-warn-text);
+  font-size: 13px;
+}
+.mnb .ps-missing-banner span { display: inline-flex; align-items: center; gap: 6px; }
+.mnb .ps-rounds-section { margin-bottom: 14px; }
+.mnb .ps-rounds-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  font-size: 13px; font-weight: 700; color: var(--ink); margin-bottom: 8px;
+}
+.mnb .ps-retry-btn {
+  padding: 4px 10px; border-radius: 7px;
+  border: 1px solid var(--ai-sub-badge-border);
+  background: var(--ai-sub-badge-bg); color: var(--ai-sub-badge-text);
+  font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.mnb .ps-rounds-strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+.mnb .ps-round-chip {
+  flex-shrink: 0; display: flex; flex-direction: column; gap: 2px;
+  padding: 7px 12px; border-radius: 9px; text-align: left;
+  border: 1.5px solid var(--grid); background: var(--card); color: var(--ink);
+  font-size: 12px; cursor: pointer;
+}
+.mnb .ps-round-chip.active {
+  border-color: var(--accent-2); background: var(--ai-card-bg);
+}
+.mnb .ps-items-list { display: flex; flex-direction: column; gap: 8px; }
+.mnb .ps-item-row {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 12px; border-radius: 10px;
+  border: 1.5px solid var(--grid); background: var(--card);
+  cursor: pointer; transition: border-color .15s ease;
+}
+.mnb .ps-item-row:hover { border-color: var(--accent-2); }
+.mnb .ps-item-row.missing { opacity: 0.7; cursor: default; background: var(--surface-muted); }
+.mnb .ps-item-num {
+  flex-shrink: 0; min-width: 30px; font-weight: 800; font-size: 13px; color: var(--accent-2-ink);
+}
+.mnb .ps-item-thumb {
+  width: 64px; height: 48px; object-fit: cover; border-radius: 6px;
+  border: 1px solid var(--grid); background: var(--img-frame-bg); flex-shrink: 0;
+}
+.mnb .ps-item-info { flex: 1; min-width: 0; }
+.mnb .ps-item-title {
+  font-size: 14px; font-weight: 700; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mnb .ps-item-meta {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-top: 4px; font-size: 12px; color: var(--ink-soft);
+}
+.mnb .ps-item-mastery { display: inline-flex; align-items: center; gap: 4px; }
+.mnb .ps-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.mnb .ps-mini-tag {
+  padding: 1px 6px; border-radius: 5px;
+  background: var(--tag-bg); color: var(--tag-text); font-size: 11px;
+}
+.mnb .ps-ans-badge {
+  flex-shrink: 0; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 700;
+}
+.mnb .ps-ans-badge.correct { background: rgba(46, 158, 91, 0.14); color: #1f7a3d; }
+.mnb .ps-ans-badge.wrong { background: var(--ai-sub-badge-bg); color: var(--ai-sub-badge-text); }
+.mnb .ps-ans-badge.todo { background: var(--surface-muted); color: var(--ink-soft); }
+.mnb .ps-item-ops { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.mnb .ps-missing-text { flex: 1; font-size: 13px; color: var(--ink-soft); }
+
+/* 沉浸式训练模式 */
+.mnb .ps-train-topbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding-bottom: 10px; border-bottom: 1px solid var(--grid); margin-bottom: 10px;
+}
+.mnb .ps-train-title { display: inline-flex; align-items: center; gap: 8px; font-size: 14.5px; color: var(--ink); }
+.mnb .ps-train-tools { display: inline-flex; align-items: center; gap: 6px; }
+.mnb .ps-timer {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 10px; border-radius: 999px;
+  background: var(--surface-muted); color: var(--ink);
+  font-family: ui-monospace, Consolas, monospace; font-size: 13px; font-weight: 700;
+}
+.mnb .ps-timer.paused { opacity: 0.6; }
+.mnb .ps-train-jumpbar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.mnb .ps-jump-pill {
+  min-width: 28px; height: 28px; padding: 0 7px; border-radius: 7px;
+  border: 1.5px solid var(--grid); background: var(--card); color: var(--ink-soft);
+  font-size: 12.5px; font-weight: 700; cursor: pointer;
+}
+.mnb .ps-jump-pill.correct { background: rgba(46, 158, 91, 0.16); border-color: #2E9E5B; color: #1f7a3d; }
+.mnb .ps-jump-pill.wrong { background: var(--ai-sub-badge-bg); border-color: var(--ai-sub-badge-border); color: var(--ai-sub-badge-text); }
+.mnb .ps-jump-pill.active { box-shadow: 0 0 0 2px var(--accent-2); border-color: var(--accent-2); }
+.mnb .ps-train-workspace {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 16px;
+}
+.mnb .ps-train-img-box {
+  position: relative; border-radius: 10px; overflow: hidden;
+  border: 1.5px solid var(--grid); background: var(--img-frame-bg);
+  padding: 10px; cursor: zoom-in; display: flex; align-items: center; justify-content: center;
+  min-height: 280px; max-height: 520px;
+}
+.mnb .ps-train-img-box img { max-width: 100%; max-height: 490px; object-fit: contain; }
+.mnb .ps-img-tip {
+  position: absolute; right: 8px; bottom: 8px;
+  padding: 2px 8px; border-radius: 999px; font-size: 11px;
+  background: rgba(15, 23, 42, 0.62); color: #fff;
+}
+.mnb .ps-train-meta-fold { margin-top: 10px; }
+.mnb .ps-fold-btn {
+  border: none; background: transparent; color: var(--accent-2-ink);
+  font-size: 12.5px; font-weight: 700; cursor: pointer; padding: 2px 0;
+}
+.mnb .ps-train-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
+.mnb .ps-diff-label { font-size: 12px; color: #d9a013; font-weight: 700; }
+.mnb .ps-train-right { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.mnb .ps-spoiler-card {
+  border: 1.5px solid var(--grid); border-radius: 10px;
+  background: var(--card); padding: 12px 14px; min-height: 220px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.mnb .ps-spoiler-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.mnb .ps-active-hint { border-color: var(--ai-sub-badge-border); background: var(--ai-sub-badge-bg); color: var(--ai-sub-badge-text); }
+.mnb .ps-active-sol { border-color: var(--accent-2); background: var(--ai-card-bg); color: var(--accent-2-ink); }
+.mnb .ps-spoiler-mask {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; padding: 28px 16px; border-radius: 8px;
+  background: var(--surface-soft); border: 1.5px dashed var(--grid); color: var(--ink-soft);
+}
+.mnb .ps-spoiler-mask p { margin: 0 0 4px; font-size: 14px; font-weight: 700; color: var(--ink); }
+.mnb .ps-spoiler-mask span { font-size: 12.5px; }
+.mnb .ps-hint-box {
+  padding: 12px 14px; border-radius: 8px;
+  background: var(--ai-sub-badge-bg); border: 1px solid var(--ai-sub-badge-border);
+  color: var(--ai-sub-badge-text); display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 1.65;
+}
+.mnb .ps-hint-row { display: flex; align-items: flex-start; gap: 8px; }
+.mnb .ps-hint-label {
+  flex-shrink: 0; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 700;
+  background: rgba(255, 255, 255, 0.7);
+}
+.mnb .ps-sol-box { max-height: 460px; overflow-y: auto; }
+.mnb .ps-judge-card {
+  border: 1.5px solid var(--grid); border-radius: 10px;
+  background: var(--card); padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+}
+.mnb .ps-judge-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.mnb .ps-judge-btn {
+  padding: 11px 14px; border-radius: 9px; font-size: 14.5px; font-weight: 800;
+  border: 2px solid var(--grid); background: var(--surface-soft); color: var(--ink);
+  cursor: pointer; transition: all .15s ease;
+}
+.mnb .ps-judge-btn.correct.selected,
+.mnb .ps-judge-btn.correct:hover {
+  border-color: #2E9E5B; background: rgba(46, 158, 91, 0.14); color: #166534;
+}
+.mnb .ps-judge-btn.wrong.selected,
+.mnb .ps-judge-btn.wrong:hover {
+  border-color: var(--ai-sub-badge-border); background: var(--ai-sub-badge-bg); color: var(--ai-sub-badge-text);
+}
+.mnb .ps-mastery-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.mnb .ps-mastery-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 9px; border-radius: 999px;
+  border: 1px solid var(--grid); background: var(--paper); color: var(--ink-soft);
+  font-size: 11.5px; font-weight: 600; cursor: pointer;
+}
+.mnb .ps-mastery-pill.active { border-color: var(--accent-2); color: var(--ink); font-weight: 700; }
+.mnb .ps-train-nav { display: flex; align-items: center; justify-content: space-between; }
+
+/* 结算页 */
+.mnb .ps-summary { display: flex; justify-content: center; padding: 24px 0; }
+.mnb .ps-summary-card {
+  width: 100%; max-width: 600px;
+  border: 1.5px solid var(--grid); border-radius: 14px;
+  background: var(--card); padding: 28px 26px; text-align: center;
+  box-shadow: 0 8px 26px var(--shadow);
+}
+.mnb .ps-award-icon { color: #d9a013; margin-bottom: 6px; }
+.mnb .ps-summary-hero h2 { margin: 4px 0; font-size: 22px; color: var(--ink); }
+.mnb .ps-summary-hero p { margin: 0 0 18px; color: var(--ink-soft); font-size: 14px; }
+.mnb .ps-summary-stats {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px;
+}
+.mnb .ps-stat-box {
+  padding: 12px 8px; border-radius: 10px;
+  background: var(--surface-soft); border: 1px solid var(--grid);
+  display: flex; flex-direction: column; gap: 4px;
+}
+.mnb .ps-stat-val { font-size: 20px; font-weight: 800; color: var(--accent-2-ink); }
+.mnb .ps-stat-val.warn { color: var(--ai-sub-badge-text); }
+.mnb .ps-stat-label { font-size: 12px; color: var(--ink-soft); }
+.mnb .ps-delta-banner {
+  padding: 8px 12px; border-radius: 8px; margin-bottom: 18px; font-size: 13.5px;
+}
+.mnb .ps-delta-banner.up { background: rgba(46, 158, 91, 0.12); color: #166534; }
+.mnb .ps-delta-banner.down { background: var(--kb-warn-bg); color: var(--kb-warn-text); }
+.mnb .ps-summary-actions { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; }
+
+/* 智能快组 / 创建题集 / 删除确认弹窗 */
+.mnb .ps-smart-modal {
+  position: relative; width: min(920px, 94vw); max-height: 88vh;
+  background: var(--card); border: 2px solid var(--panel-border);
+  border-radius: 14px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.25);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.mnb .ps-smart-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 18px; border-bottom: 1px solid var(--grid);
+}
+.mnb .ps-smart-title { display: inline-flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 800; color: var(--ink); }
+.mnb .ps-smart-body {
+  display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 16px;
+  padding: 16px 18px; overflow-y: auto; flex: 1;
+}
+.mnb .ps-smart-controls { display: flex; flex-direction: column; gap: 12px; }
+.mnb .ps-form-row { display: flex; flex-direction: column; gap: 6px; }
+.mnb .ps-form-label { font-size: 12.5px; font-weight: 700; color: var(--ink-soft); }
+.mnb .ps-pill-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.mnb .ps-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 5px 11px; border-radius: 999px;
+  border: 1.5px solid var(--grid); background: var(--paper); color: var(--ink);
+  font-size: 12.5px; font-weight: 600; cursor: pointer;
+}
+.mnb .ps-pill.active { background: var(--accent-2); border-color: var(--accent-2); color: #fff; }
+.mnb .ps-num-input {
+  width: 62px; padding: 4px 7px; border-radius: 7px;
+  border: 1.5px solid var(--grid); background: var(--card); color: var(--ink); font-size: 12.5px;
+}
+.mnb .ps-inline-range { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink-soft); }
+.mnb .ps-inline-range select {
+  padding: 4px 8px; border-radius: 7px; border: 1.5px solid var(--grid); background: var(--card); color: var(--ink);
+}
+.mnb .ps-tag-cloud { display: flex; flex-wrap: wrap; gap: 5px; max-height: 112px; overflow-y: auto; }
+.mnb .ps-tag-chip {
+  padding: 3px 8px; border-radius: 6px;
+  border: 1px solid var(--tag-border); background: var(--tag-bg); color: var(--tag-text);
+  font-size: 11.5px; cursor: pointer;
+}
+.mnb .ps-tag-chip.active { background: var(--accent-2); border-color: var(--accent-2); color: #fff; }
+.mnb .ps-text-input {
+  width: 100%; padding: 7px 10px; border-radius: 8px;
+  border: 1.5px solid var(--panel-border); background: var(--card); color: var(--ink); font-size: 13.5px;
+}
+.mnb .ps-smart-preview {
+  display: flex; flex-direction: column; gap: 8px;
+  border: 1.5px solid var(--grid); border-radius: 10px;
+  background: var(--surface-soft); padding: 10px 12px; min-height: 260px; max-height: 460px;
+}
+.mnb .ps-smart-preview-head {
+  display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: var(--ink);
+}
+.mnb .ps-smart-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.mnb .ps-smart-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--grid);
+}
+.mnb .ps-smart-idx { font-size: 11.5px; font-weight: 800; color: var(--accent-2-ink); min-width: 24px; }
+.mnb .ps-smart-thumb { width: 44px; height: 34px; object-fit: cover; border-radius: 4px; background: var(--img-frame-bg); }
+.mnb .ps-smart-info { flex: 1; min-width: 0; }
+.mnb .ps-smart-item-title { font-size: 12.5px; font-weight: 700; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mnb .ps-smart-item-reason { font-size: 11px; color: var(--ink-soft); }
+.mnb .ps-smart-foot {
+  display: flex; justify-content: flex-end; gap: 8px;
+  padding: 12px 18px; border-top: 1px solid var(--grid);
+}
+.mnb .ps-confirm-modal {
+  width: min(440px, 92vw); padding: 20px 22px; border-radius: 12px;
+  background: var(--card); border: 2px solid var(--panel-border);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.25);
+}
+.mnb .ps-confirm-modal h3 { margin: 0 0 8px; font-size: 17px; color: var(--ink); }
+.mnb .ps-confirm-modal p { margin: 0 0 16px; font-size: 13.5px; color: var(--ink-soft); line-height: 1.6; }
+.mnb .ps-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.mnb .btn-danger {
+  padding: 7px 14px; border-radius: 8px; border: none;
+  background: var(--margin); color: #fff; font-weight: 700; cursor: pointer;
+}
+
+/* A4 打印 / 导出 PDF 预览层 */
+.mnb .ps-print-overlay {
+  position: fixed; inset: 0; z-index: 9500;
+  background: rgba(15, 23, 42, 0.6);
+  display: flex; align-items: stretch; justify-content: center;
+  padding: 18px;
+}
+.mnb .ps-print-shell {
+  width: min(920px, 96vw); background: #eef2f6;
+  border-radius: 12px; overflow: hidden;
+  display: flex; flex-direction: column; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+}
+.mnb .ps-print-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 10px 16px; background: var(--card); border-bottom: 1.5px solid var(--grid);
+}
+.mnb .ps-print-toolbar-left, .mnb .ps-print-toolbar-right {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.mnb .ps-print-toolbar-title { font-size: 14px; font-weight: 800; color: var(--ink); }
+.mnb .ps-seg-group {
+  display: inline-flex; border: 1.5px solid var(--grid); border-radius: 8px; overflow: hidden;
+}
+.mnb .ps-seg-btn {
+  padding: 5px 10px; border: none; background: var(--card); color: var(--ink-soft);
+  font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.mnb .ps-seg-btn.active { background: var(--accent-2); color: #fff; }
+.mnb .ps-print-check {
+  display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--ink); cursor: pointer;
+}
+.mnb .ps-print-scroll { flex: 1; overflow-y: auto; padding: 18px; }
+.mnb .ps-print-sheet {
+  background: #ffffff; color: #111827; max-width: 794px; margin: 0 auto;
+  padding: 28px 34px; border-radius: 6px; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.12);
+}
+.mnb .ps-sheet-header {
+  border-bottom: 2px solid #1e293b; padding-bottom: 12px; margin-bottom: 18px;
+}
+.mnb .ps-sheet-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.mnb .ps-sheet-subject {
+  padding: 2px 9px; border-radius: 5px; background: #e2e8f0; color: #0f172a; font-size: 12px; font-weight: 700;
+}
+.mnb .ps-sheet-title { margin: 0; font-size: 20px; color: #0f172a; flex: 1; }
+.mnb .ps-sheet-mode-badge {
+  padding: 2px 9px; border-radius: 999px; border: 1px solid #64748b; font-size: 11.5px; color: #334155;
+}
+.mnb .ps-sheet-desc { margin: 6px 0 0; font-size: 12.5px; color: #475569; }
+.mnb .ps-sheet-meta {
+  display: flex; gap: 20px; flex-wrap: wrap; margin-top: 10px; font-size: 13px; color: #334155;
+}
+.mnb .ps-print-item {
+  border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; margin-bottom: 14px;
+  break-inside: avoid; page-break-inside: avoid;
+}
+.mnb .ps-print-item-head {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 6px;
+}
+.mnb .ps-print-item-num {
+  padding: 1px 8px; border-radius: 4px; background: #0f172a; color: #fff; font-size: 12px; font-weight: 700;
+}
+.mnb .ps-print-item-title { font-size: 14px; font-weight: 700; color: #0f172a; flex: 1; }
+.mnb .ps-print-item-stars { font-size: 12px; color: #b45309; }
+.mnb .ps-print-item-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+.mnb .ps-print-item-tags span {
+  font-size: 11px; padding: 1px 6px; border-radius: 4px; background: #f1f5f9; color: #334155;
+}
+.mnb .ps-print-img-wrap { text-align: center; margin: 6px 0; }
+.mnb .ps-print-img-wrap img { max-width: 100%; max-height: 440px; object-fit: contain; }
+.mnb .ps-print-blank {
+  margin-top: 8px; border: 1px dashed #94a3b8; border-radius: 6px; padding: 6px 10px;
+}
+.mnb .ps-print-blank span { font-size: 11px; color: #94a3b8; }
+.mnb .ps-print-solution { margin-top: 10px; }
+.mnb .ps-print-no-sol { font-size: 12.5px; color: #64748b; font-style: italic; }
+
+@media (max-width: 960px) {
+  .mnb .ps-layout { flex-direction: column; max-height: none; }
+  .mnb .ps-sidebar { width: 100%; border-right: none; border-bottom: 1.5px solid var(--grid); max-height: 290px; }
+  .mnb .ps-train-workspace, .mnb .ps-smart-body { grid-template-columns: 1fr; }
+  .mnb .ps-summary-stats { grid-template-columns: repeat(2, 1fr); }
+}
+
+@media print {
+  body.mnb-printing-sheet * { visibility: hidden !important; }
+  body.mnb-printing-sheet .ps-print-sheet,
+  body.mnb-printing-sheet .ps-print-sheet * { visibility: visible !important; }
+  body.mnb-printing-sheet .no-print { display: none !important; }
+  body.mnb-printing-sheet .ps-print-overlay {
+    position: static !important; background: none !important; padding: 0 !important;
+  }
+  body.mnb-printing-sheet .ps-print-shell {
+    width: 100% !important; box-shadow: none !important; background: none !important;
+  }
+  body.mnb-printing-sheet .ps-print-scroll { padding: 0 !important; overflow: visible !important; }
+  body.mnb-printing-sheet .ps-print-sheet {
+    position: absolute !important; left: 0; top: 0; width: 100% !important; max-width: none !important;
+    box-shadow: none !important; border-radius: 0 !important; padding: 12mm !important;
+  }
+}
 `;
 
 // ============== TAG PILL (with inline editing) ==============
@@ -4042,15 +4789,59 @@ function MasteryLight({ mastery, size = 12 }) {
   );
 }
 
-function ProblemCard({ problem, imageUrl, onClick, onImageDoubleClick, showOverdue, reminder, reminderLoading, extraFooter }) {
+function ProblemCard({
+  problem,
+  imageUrl,
+  onClick,
+  onImageDoubleClick,
+  showOverdue,
+  reminder,
+  reminderLoading,
+  extraFooter,
+  selectable = false,
+  selectedIndex = 0,
+  onToggleSelect,
+  onPreviewDetail,
+}) {
   const isOverdue = showOverdue && problem.is_focus_overdue;
+  const isSelected = selectable && selectedIndex > 0;
   return (
-    <div className={'card' + (isOverdue ? ' card-overdue' : '') + (showOverdue ? ' card-focus-context' : '')} onClick={onClick}>
-      {problem.is_focus_practice === 1 && (
+    <div
+      className={
+        'card' +
+        (isOverdue ? ' card-overdue' : '') +
+        (showOverdue ? ' card-focus-context' : '') +
+        (selectable ? ' selectable' : '') +
+        (isSelected ? ' selected' : '')
+      }
+      onClick={selectable ? () => onToggleSelect?.(problem.file_path) : onClick}
+    >
+      {selectable && (
+        <div
+          className={'card-pick-badge' + (isSelected ? ' checked' : '')}
+          title={isSelected ? '点击取消选中' : '点击加入题集篮'}
+        >
+          {isSelected ? `#${selectedIndex}` : ''}
+        </div>
+      )}
+      {selectable && onPreviewDetail && (
+        <button
+          type="button"
+          className="card-pick-detail-btn"
+          onClick={(e) => {
+            e.stopPropagation();
+            onPreviewDetail();
+          }}
+          title="查看原题详情"
+        >
+          详情
+        </button>
+      )}
+      {problem.is_focus_practice === 1 && !selectable && (
         <div className="card-focus-badge">重点练</div>
       )}
       <div className="card-thumb"
-        onClick={onImageDoubleClick ? (e) => e.stopPropagation() : undefined}
+        onClick={!selectable && onImageDoubleClick ? (e) => e.stopPropagation() : undefined}
         onDoubleClick={onImageDoubleClick ? (e) => { e.stopPropagation(); onImageDoubleClick(); } : undefined}
         title={onImageDoubleClick ? '双击查看题目详情' : undefined}>
         <img src={imageUrl} alt={problem.title} loading="lazy" />
@@ -5795,6 +6586,25 @@ export default function App() {
   const [focusMaxPerSubject, setFocusMaxPerSubject] = useState(10);
   const [focusSubjects, setFocusSubjects] = useState([]);
 
+  // --- 题集（Practice Sets）& 错题库组题模式 ---
+  const [practiceSets, setPracticeSets] = useState([]);
+  const [practiceSetsLoaded, setPracticeSetsLoaded] = useState(false);
+  const [practiceSetsLoading, setPracticeSetsLoading] = useState(false);
+  const [activePracticeSetId, setActivePracticeSetId] = useState(null);
+  const [autoStartPracticeSetId, setAutoStartPracticeSetId] = useState(null);
+  const practiceSetDetailListRef = useRef([]);
+
+  const [pickMode, setPickMode] = useState(false);
+  const [draftBasket, setDraftBasket] = useState([]);
+  const [basketExpanded, setBasketExpanded] = useState(false);
+  const [appendTargetSetId, setAppendTargetSetId] = useState('');
+  const [createSetOpen, setCreateSetOpen] = useState(false);
+  const [createSetName, setCreateSetName] = useState('');
+  const [createSetDesc, setCreateSetDesc] = useState('');
+  const [createSetSaving, setCreateSetSaving] = useState(false);
+  const [smartPickOpen, setSmartPickOpen] = useState(false);
+  const [smartPickSubject, setSmartPickSubject] = useState('');
+
   // --- Knowledge points cache & Tag Manager (配置&统计 tab) ---
   const [kpCache, setKpCache] = useState({});
   const kpLoadingRef = useRef(new Set());
@@ -6071,9 +6881,19 @@ export default function App() {
     setTimelineHasMore(true);
     setTokenStats(null);
     setDetail(null);
+    setPracticeSets([]);
+    setPracticeSetsLoaded(false);
+    setActivePracticeSetId(null);
+    setAutoStartPracticeSetId(null);
+    setPickMode(false);
+    setBasketExpanded(false);
+    setCreateSetOpen(false);
+    setSmartPickOpen(false);
+    setAppendTargetSetId('');
     loadConfig();
     // 若当前停留在依赖数据的 tab，立即重新拉取
     if (tab === 'library') loadLibrary({ subject: null });
+    if (tab === 'sets') loadPracticeSets();
     if (tab === 'focus') loadFocusItems();
     if (tab === 'timeline') loadTimeline(0);
     if (tab === 'config') loadTokenStats();
@@ -6155,6 +6975,135 @@ export default function App() {
       loadFocusItems();
     }
   }, [tab]);
+
+  // --- Load practice sets when tab changes ---
+  useEffect(() => {
+    if (tab === 'sets' && !practiceSetsLoaded) {
+      loadPracticeSets();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, practiceSetsLoaded]);
+
+  // --- 按当前学生 + 学科同步本地组题篮 ---
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    setDraftBasket(loadDraftBasket(window.localStorage, currentStudentId, activeSubject));
+  }, [currentStudentId, activeSubject]);
+
+  function updateDraftBasket(updater) {
+    setDraftBasket((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      if (typeof window !== 'undefined') {
+        saveDraftBasket(window.localStorage, currentStudentId, activeSubject, next);
+      }
+      return next;
+    });
+  }
+
+  async function loadPracticeSets() {
+    setPracticeSetsLoading(true);
+    try {
+      const data = await API.listPracticeSets();
+      const list = data.sets || [];
+      setPracticeSets(list);
+      return list;
+    } catch (e) {
+      console.error('load practice sets failed', e);
+      return [];
+    } finally {
+      setPracticeSetsLoading(false);
+      setPracticeSetsLoaded(true);
+    }
+  }
+
+  async function fetchSubjectProblems(subj) {
+    const data = await API.getAllImages({ subject: subj });
+    return Array.isArray(data) ? data : (data.items || []);
+  }
+
+  async function handleCreatePracticeSet({ name, subject, file_paths, description = '', source_type = 'manual', startNow = false }) {
+    const res = await API.createPracticeSet({
+      name,
+      subject,
+      file_paths,
+      description,
+      source_type,
+    });
+    const created = res.set;
+    await loadPracticeSets();
+    setActivePracticeSetId(created.id);
+    if (startNow) {
+      setAutoStartPracticeSetId(created.id);
+    }
+    setTab('sets');
+    return created;
+  }
+
+  async function handleConfirmCreateFromBasket(startNow = false) {
+    if (draftBasket.length === 0) return;
+    const cleanName = createSetName.trim() || buildDefaultSetName(activeSubject, { sourceType: 'manual' });
+    setCreateSetSaving(true);
+    try {
+      await handleCreatePracticeSet({
+        name: cleanName,
+        subject: activeSubject,
+        file_paths: draftBasket,
+        description: createSetDesc.trim(),
+        source_type: 'manual',
+        startNow,
+      });
+      updateDraftBasket([]);
+      setCreateSetOpen(false);
+      setBasketExpanded(false);
+      setPickMode(false);
+      setAppendTargetSetId('');
+    } catch (e) {
+      setAutoSaveToast(`创建题集失败：${e.message || e}`);
+    } finally {
+      setCreateSetSaving(false);
+    }
+  }
+
+  async function handleAppendBasketToSet(targetSetId) {
+    const sid = Number(targetSetId);
+    if (!sid || draftBasket.length === 0) return;
+    try {
+      const res = await API.addPracticeSetItems(sid, draftBasket);
+      await loadPracticeSets();
+      updateDraftBasket([]);
+      setBasketExpanded(false);
+      setPickMode(false);
+      setAppendTargetSetId('');
+      setActivePracticeSetId(sid);
+      setAutoSaveToast(`已追加 ${res.added_count} 道题${res.skipped_count ? `（跳过重复 ${res.skipped_count} 道）` : ''}`);
+      setTab('sets');
+    } catch (e) {
+      setAutoSaveToast(`追加题目失败：${e.message || e}`);
+    }
+  }
+
+  function handleGoPickInLibrary(targetSetId = null, targetSubject = null) {
+    const subj = targetSubject || activeSubject || '数学';
+    if (subj !== activeSubject) {
+      setActiveSubject(subj);
+      loadLibrary({ subject: subj });
+    } else if (!libLoaded) {
+      loadLibrary({ subject: subj });
+    }
+    setPickMode(true);
+    setAppendTargetSetId(targetSetId ? String(targetSetId) : '');
+    setTab('library');
+  }
+
+  function handleProblemUpdatedFromSet(updated) {
+    if (!updated || !updated.file_path) return;
+    setAllIndexed((prev) =>
+      prev.map((p) => (p.file_path === updated.file_path ? { ...p, ...updated } : p))
+    );
+    setFocusItems((prev) =>
+      prev.map((p) => (p.file_path === updated.file_path ? { ...p, ...updated } : p))
+    );
+  }
 
   // --- Load token stats when config tab changes（每次进入都刷新，能看到最新消耗）---
   useEffect(() => {
@@ -6746,6 +7695,9 @@ export default function App() {
   const detailPaginationSource = useMemo(() => {
     if (detailSourceTab === 'similar') {
       return (similarResult && Array.isArray(similarResult.results)) ? similarResult.results : [];
+    }
+    if (detailSourceTab === 'practice_set') {
+      return practiceSetDetailListRef.current || [];
     }
     if (tab === 'focus') return focusItems;
     if (tab === 'timeline') return timelineDays.flatMap(d => d.items);
@@ -7760,6 +8712,14 @@ export default function App() {
               title={analyzing ? 'AI 分析进行中，结果将保留在扫描页，去错题库编辑不会中断分析' : undefined}>
               <BookOpen size={14} style={{ marginRight: 4, verticalAlign: -2 }} />
               错题库 {totalIndexedCount > 0 ? `(${totalIndexedCount})` : ''}
+            </button>
+            <button className={'tab-btn tab-sets' + (tab === 'sets' ? ' active' : '')} onClick={() => {
+              setTab('sets');
+              if (!practiceSetsLoaded) loadPracticeSets();
+            }}
+              title="组题与题集训练历史：专题组卷、沉浸式刷题、多轮统计与打印导出">
+              <Layers size={14} style={{ marginRight: 4, verticalAlign: -2 }} />
+              题集 {practiceSets.length > 0 ? `(${practiceSets.length})` : ''}
             </button>
             <button className={'tab-btn tab-focus' + (tab === 'focus' ? ' active' : '')} onClick={() => switchToFocus()}
               title={analyzing ? 'AI 分析进行中，结果将保留在扫描页，切换页面不会中断分析' : undefined}>
@@ -8808,7 +9768,7 @@ export default function App() {
                     </div>
 
                     {/* 右侧主区 */}
-                    <div className="library-main">
+                    <div className={'library-main' + ((pickMode || draftBasket.length > 0) ? ' has-pick-dock' : '')}>
                       {/* 搜索和筛选工具栏 */}
                       <div className="library-toolbar">
                         <div className="search-box">
@@ -8820,6 +9780,54 @@ export default function App() {
                           title="拿一道题来，在错题库中查找相同 / 变体 / 类似的题目（本地快筛，可勾选 AI 智能判断）">
                           🔍 找相似题
                         </button>
+                        <button
+                          type="button"
+                          className={'pick-mode-btn' + (pickMode ? ' active' : '')}
+                          onClick={() => {
+                            setPickMode((v) => !v);
+                            if (!practiceSetsLoaded) loadPracticeSets();
+                          }}
+                          title={pickMode ? '退出组题模式' : '开启组题模式，点选错题加入题集篮'}
+                        >
+                          <ListChecks size={14} /> {pickMode ? `退出组题 (${draftBasket.length})` : '进入组题'}
+                        </button>
+                        {pickMode && draftBasket.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn-primary ps-btn-sm"
+                            onClick={() => {
+                              setCreateSetName(buildDefaultSetName(activeSubject, { sourceType: 'manual' }));
+                              setCreateSetDesc('');
+                              setCreateSetOpen(true);
+                            }}
+                          >
+                            <Check size={14} /> 确认完成 · 新建题集 ({draftBasket.length})
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="smart-pick-btn"
+                          onClick={() => {
+                            setSmartPickSubject(activeSubject);
+                            setSmartPickOpen(true);
+                          }}
+                          title="按掌握度、知识点、难度和久未练规则一键智能抽取题集"
+                        >
+                          <Wand2 size={14} /> 智能快组
+                        </button>
+                        {pickMode && filtered.length > 0 && (
+                          <button
+                            type="button"
+                            className="date-section-pick-btn"
+                            style={{ marginLeft: 0 }}
+                            onClick={() => {
+                              const allPaths = filtered.map((p) => p.file_path);
+                              updateDraftBasket((prev) => addDraftItems(prev, allPaths));
+                            }}
+                          >
+                            全选筛选 ({filtered.length})
+                          </button>
+                        )}
                         <label className="date-filter-check">
                           <input type="checkbox" checked={dateFilterEnabled}
                             onChange={(e) => setDateFilterEnabled(e.target.checked)} />
@@ -8859,23 +9867,180 @@ export default function App() {
                       ) : filtered.length === 0 ? (
                         <div className="empty"><Search size={32} /><p>没有匹配的题目，试试调整筛选条件</p></div>
                       ) : (
-                        groupedFiltered.map((group) => (
-                          <div key={group.key} className="date-section">
-                            <div className="date-section-header">
-                              <span className="date-section-label">{group.label}</span>
-                              <span className="date-section-count">{group.items.length} 题</span>
+                        groupedFiltered.map((group) => {
+                          const groupPaths = group.items.map((x) => x.file_path);
+                          const allGroupSelected =
+                            pickMode &&
+                            groupPaths.length > 0 &&
+                            groupPaths.every((gp) => draftBasket.includes(gp));
+                          return (
+                            <div key={group.key} className="date-section">
+                              <div className="date-section-header">
+                                <span className="date-section-label">{group.label}</span>
+                                <span className="date-section-count">{group.items.length} 题</span>
+                                {pickMode && (
+                                  <button
+                                    type="button"
+                                    className="date-section-pick-btn"
+                                    onClick={() =>
+                                      updateDraftBasket((prev) =>
+                                        allGroupSelected
+                                          ? removeDraftItems(prev, groupPaths)
+                                          : addDraftItems(prev, groupPaths)
+                                      )
+                                    }
+                                  >
+                                    {allGroupSelected ? '取消本组' : '全选本组'}
+                                  </button>
+                                )}
+                              </div>
+                              <div className="grid">
+                                {group.items.map((p) => (
+                                  <ProblemCard
+                                    key={p.file_path}
+                                    problem={p}
+                                    imageUrl={API.imageUrl(p.file_path)}
+                                    onClick={() => openDetail(p)}
+                                    onImageDoubleClick={() => openDetail(p)}
+                                    selectable={pickMode}
+                                    selectedIndex={pickMode ? draftBasket.indexOf(p.file_path) + 1 : 0}
+                                    onToggleSelect={(fp) => updateDraftBasket((prev) => toggleDraftItem(prev, fp))}
+                                    onPreviewDetail={() => openDetail(p)}
+                                  />
+                                ))}
+                              </div>
                             </div>
-                            <div className="grid">
-                              {group.items.map((p) => (
-                                <ProblemCard key={p.file_path} problem={p}
-                                  imageUrl={API.imageUrl(p.file_path)}
-                                  onClick={() => openDetail(p)}
-                                  onImageDoubleClick={() => openDetail(p)} />
-                              ))}
-                            </div>
-                          </div>
-                        ))
+                          );
+                        })
                       )}
+
+                      {/* 底部悬浮组题篮 */}
+                      {(pickMode || draftBasket.length > 0) && (() => {
+                        const problemMap = new Map(allIndexed.map((x) => [x.file_path, x]));
+                        const sameSubjectSets = practiceSets.filter((s) => s.subject === activeSubject);
+                        return (
+                          <div className="pick-basket-dock">
+                            <div className="pick-basket-bar">
+                              <div className="pick-basket-summary">
+                                <span>
+                                  <strong>{activeSubject}</strong> 组题篮：已选 <strong>{draftBasket.length}</strong> 题
+                                </span>
+                                {draftBasket.length > 0 && (
+                                  <span className="pick-basket-thumbs">
+                                    {draftBasket.slice(0, 5).map((fp) => (
+                                      <img key={fp} src={API.imageUrl(fp)} alt="" />
+                                    ))}
+                                  </span>
+                                )}
+                                {draftBasket.length > 0 && (
+                                  <button
+                                    type="button"
+                                    className="btn-ghost ps-btn-xs"
+                                    onClick={() => setBasketExpanded((v) => !v)}
+                                  >
+                                    {basketExpanded ? '收起清单 ▾' : '调整顺序 ▴'}
+                                  </button>
+                                )}
+                              </div>
+                              <div className="pick-basket-actions">
+                                {sameSubjectSets.length > 0 && draftBasket.length > 0 && (
+                                  <>
+                                    <select
+                                      className="pick-basket-append-select"
+                                      value={appendTargetSetId}
+                                      onChange={(e) => setAppendTargetSetId(e.target.value)}
+                                      aria-label="选择要追加的已有题集"
+                                    >
+                                      <option value="">追加到已有题集…</option>
+                                      {sameSubjectSets.map((s) => (
+                                        <option key={s.id} value={String(s.id)}>
+                                          {s.name}（{s.item_count}题）
+                                        </option>
+                                      ))}
+                                    </select>
+                                    {appendTargetSetId && (
+                                      <button
+                                        type="button"
+                                        className="btn-ghost ps-btn-sm"
+                                        onClick={() => handleAppendBasketToSet(appendTargetSetId)}
+                                      >
+                                        确认追加
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                                {draftBasket.length > 0 && (
+                                  <button
+                                    type="button"
+                                    className="btn-ghost ps-btn-sm"
+                                    onClick={() => {
+                                      updateDraftBasket([]);
+                                      setBasketExpanded(false);
+                                    }}
+                                  >
+                                    清空
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="btn-primary ps-btn-sm"
+                                  disabled={draftBasket.length === 0}
+                                  onClick={() => {
+                                    setCreateSetName(buildDefaultSetName(activeSubject, { sourceType: 'manual' }));
+                                    setCreateSetDesc('');
+                                    setCreateSetOpen(true);
+                                  }}
+                                >
+                                  <Plus size={14} /> 新建题集 ({draftBasket.length})
+                                </button>
+                              </div>
+                            </div>
+
+                            {basketExpanded && draftBasket.length > 0 && (
+                              <div className="pick-basket-drawer">
+                                {draftBasket.map((fp, idx) => {
+                                  const item = problemMap.get(fp);
+                                  return (
+                                    <div key={fp} className="pick-basket-row">
+                                      <span className="ps-item-num">#{idx + 1}</span>
+                                      <img src={API.imageUrl(fp)} alt="" />
+                                      <span className="pick-basket-row-title">
+                                        {item?.title || fp}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        className="ps-icon-btn"
+                                        disabled={idx === 0}
+                                        onClick={() => updateDraftBasket((prev) => moveDraftItem(prev, idx, idx - 1))}
+                                        title="上移"
+                                      >
+                                        <ArrowUp size={13} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="ps-icon-btn"
+                                        disabled={idx === draftBasket.length - 1}
+                                        onClick={() => updateDraftBasket((prev) => moveDraftItem(prev, idx, idx + 1))}
+                                        title="下移"
+                                      >
+                                        <ArrowDown size={13} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="ps-icon-btn danger"
+                                        onClick={() => updateDraftBasket((prev) => removeDraftItems(prev, [fp]))}
+                                        title="移出组题篮"
+                                      >
+                                        <X size={13} />
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 </>
@@ -8883,6 +10048,44 @@ export default function App() {
             </div>
           );
         })()}
+
+        {/* ============ PRACTICE SETS TAB ============ */}
+        {tab === 'sets' && (
+          <PracticeSetsTab
+            API={API}
+            sets={practiceSets}
+            setsLoading={practiceSetsLoading}
+            onReloadSets={loadPracticeSets}
+            activeSetId={activePracticeSetId}
+            onSelectSetId={setActivePracticeSetId}
+            autoStartSetId={autoStartPracticeSetId}
+            onClearAutoStart={() => setAutoStartPracticeSetId(null)}
+            subjects={subjects.map((s) => (typeof s === 'string' ? s : s?.name)).filter(Boolean)}
+            studentName={(students.find((s) => s.id === currentStudentId) || {}).name || ''}
+            imageUrl={API.imageUrl}
+            AiSummaryView={AiSummaryView}
+            onGoPickInLibrary={handleGoPickInLibrary}
+            onOpenSmartPick={(subj) => {
+              setSmartPickSubject(subj || activeSubject || '数学');
+              setSmartPickOpen(true);
+            }}
+            onOpenDetail={(problem, orderedList) => {
+              practiceSetDetailListRef.current = orderedList || [];
+              openDetail(problem, 'practice_set');
+            }}
+            onOpenPreviewImage={(url, title) => {
+              // 从 url 中还原 path，复用透明靠左悬浮预览
+              try {
+                const u = new URL(url, window.location.origin);
+                const fp = u.searchParams.get('path');
+                if (fp) setPreviewSolutionImage(fp);
+              } catch {
+                // ignore
+              }
+            }}
+            onProblemUpdated={handleProblemUpdatedFromSet}
+          />
+        )}
 
         {/* ============ FOCUS PRACTICE TAB ============ */}
         {tab === 'focus' && (() => {
@@ -9787,6 +10990,66 @@ export default function App() {
           initialAlign="left"
         />
       )}
+
+      {/* 新建题集弹窗（从错题库组题篮创建） */}
+      {createSetOpen && (
+        <div className="modal-overlay" onClick={() => setCreateSetOpen(false)}>
+          <div className="ps-confirm-modal" onClick={(e) => e.stopPropagation()} style={{ width: 'min(480px, 92vw)' }}>
+            <h3>新建题集（{activeSubject} · {draftBasket.length} 题）</h3>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, margin: '12px 0 18px' }}>
+              <label className="ps-form-label">题集名称</label>
+              <input
+                type="text"
+                className="ps-text-input"
+                value={createSetName}
+                onChange={(e) => setCreateSetName(e.target.value)}
+                placeholder="例如：数学 · 二次函数专题巩固"
+                autoFocus
+              />
+              <label className="ps-form-label">备注（可选）</label>
+              <input
+                type="text"
+                className="ps-text-input"
+                value={createSetDesc}
+                onChange={(e) => setCreateSetDesc(e.target.value)}
+                placeholder="记录组卷目的、预计用时等"
+              />
+            </div>
+            <div className="ps-confirm-actions">
+              <button type="button" className="btn-ghost" onClick={() => setCreateSetOpen(false)}>取消</button>
+              <button
+                type="button"
+                className="btn-ghost"
+                disabled={createSetSaving}
+                onClick={() => handleConfirmCreateFromBasket(false)}
+              >
+                仅创建题集
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={createSetSaving}
+                onClick={() => handleConfirmCreateFromBasket(true)}
+              >
+                {createSetSaving ? '创建中…' : '创建并开始训练'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 智能快组弹窗（错题库 & 题集页共用） */}
+      <SmartPickModal
+        open={smartPickOpen}
+        onClose={() => setSmartPickOpen(false)}
+        subject={smartPickSubject || activeSubject}
+        subjects={subjects.map((s) => (typeof s === 'string' ? s : s?.name)).filter(Boolean)}
+        allIndexed={allIndexed}
+        activeSubject={activeSubject}
+        fetchSubjectProblems={fetchSubjectProblems}
+        onCreateSet={handleCreatePracticeSet}
+        imageUrl={API.imageUrl}
+      />
 
       {/* AI 结果后台自动保存的轻量提示（toast） */}
       {autoSaveToast && (

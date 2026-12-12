@@ -364,6 +364,74 @@ def init_db(db_path: str | None = None):
             calls INTEGER DEFAULT 0
         )
     """)
+    # 题集（组题与多轮训练）表：天然按学生库隔离
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS practice_sets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            subject TEXT NOT NULL DEFAULT '',
+            description TEXT DEFAULT '',
+            source_type TEXT NOT NULL DEFAULT 'manual',
+            source_set_id INTEGER DEFAULT NULL,
+            is_archived INTEGER DEFAULT 0,
+            created_at TIMESTAMP,
+            updated_at TIMESTAMP,
+            last_practiced_at TIMESTAMP
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS practice_set_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            set_id INTEGER NOT NULL,
+            file_path TEXT NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            added_at TIMESTAMP,
+            UNIQUE(set_id, file_path)
+        )
+    """)
+    try:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_psi_set_pos ON practice_set_items(set_id, position)"
+        )
+    except sqlite3.OperationalError:
+        pass
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS practice_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            set_id INTEGER NOT NULL,
+            round_no INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'in_progress',
+            total_count INTEGER NOT NULL DEFAULT 0,
+            correct_count INTEGER NOT NULL DEFAULT 0,
+            wrong_count INTEGER NOT NULL DEFAULT 0,
+            duration_sec INTEGER NOT NULL DEFAULT 0,
+            started_at TIMESTAMP,
+            finished_at TIMESTAMP
+        )
+    """)
+    try:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_psess_set ON practice_sessions(set_id, round_no DESC)"
+        )
+    except sqlite3.OperationalError:
+        pass
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS practice_session_answers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL,
+            file_path TEXT NOT NULL,
+            result TEXT NOT NULL,
+            used_hint INTEGER DEFAULT 0,
+            answered_at TIMESTAMP,
+            UNIQUE(session_id, file_path)
+        )
+    """)
+    try:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_psa_sess ON practice_session_answers(session_id)"
+        )
+    except sqlite3.OperationalError:
+        pass
     try:
         conn.execute(
             "ALTER TABLE ai_token_total ADD COLUMN cached_tokens INTEGER DEFAULT 0"
@@ -719,6 +787,30 @@ def migrate_existing_paths_to_relative(image_dir: str | None = None) -> int:
                 (storage_path, row["id"]),
             )
             updated += 1
+
+        # 题集明细与作答记录表：同步迁移绝对路径
+        for table_name in ("practice_set_items", "practice_session_answers"):
+            try:
+                rows = conn.execute(
+                    f"SELECT id, file_path FROM {table_name} WHERE file_path IS NOT NULL"
+                ).fetchall()
+            except sqlite3.OperationalError:
+                continue
+            for row in rows:
+                original_path = row["file_path"] or ""
+                if not original_path or not os.path.isabs(original_path):
+                    continue
+                storage_path = to_db_image_path(original_path, image_dir)
+                if storage_path == original_path:
+                    continue
+                try:
+                    conn.execute(
+                        f"UPDATE {table_name} SET file_path = ? WHERE id = ?",
+                        (storage_path, row["id"]),
+                    )
+                    updated += 1
+                except sqlite3.IntegrityError:
+                    pass
 
         conn.commit()
         return updated
@@ -1434,3 +1526,938 @@ def _compute_token_stats(conn) -> dict:
         "grand": {"history": grand_history, "month": grand_month},
         "daily": days,
     }
+
+
+# --- 题集（组题与多轮训练） ---
+
+
+def _normalize_set_file_path(file_path: str) -> str:
+    raw = (file_path or "").strip()
+    if not raw:
+        return ""
+    image_dir = get_config_value("image_dir") or ""
+    return to_db_image_path(raw, image_dir).replace("\\", "/")
+
+
+def _dedupe_set_paths(file_paths: list[str] | None) -> list[str]:
+    seen = set()
+    out = []
+    for p in file_paths or []:
+        norm = _normalize_set_file_path(p)
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+        out.append(norm)
+    return out
+
+
+def _deserialize_image_row(row) -> dict:
+    tags_raw = row["tags"]
+    try:
+        tags = json.loads(tags_raw) if tags_raw and str(tags_raw).strip() else []
+    except (ValueError, TypeError):
+        tags = []
+    sol_raw = row["solution"]
+    try:
+        solution = json.loads(sol_raw) if sol_raw and str(sol_raw).strip() else {}
+    except (ValueError, TypeError):
+        solution = {}
+    return {
+        "file_path": row["file_path"],
+        "file_name": row["file_name"] or "",
+        "subject": row["subject"] or "",
+        "title": row["title"] or "",
+        "summary": row["summary"] or "",
+        "content": row["content"] or "",
+        "tags": tags if isinstance(tags, list) else [],
+        "notes": row["notes"] or "",
+        "mastery": row["mastery"] or "",
+        "practice_count": row["practice_count"] or 0,
+        "last_practiced_at": row["last_practiced_at"] or "",
+        "solution": solution if isinstance(solution, dict) else {},
+        "difficulty": row["difficulty"] if row["difficulty"] is not None else 3,
+        "is_focus_practice": row["is_focus_practice"] or 0,
+        "indexed_at": row["indexed_at"] or "",
+        "created_at": row["created_at"] or "",
+    }
+
+
+def _compute_set_status(latest_session: dict | None) -> str:
+    if not latest_session:
+        return "not_started"
+    return "completed" if latest_session.get("status") == "completed" else "in_progress"
+
+
+def list_practice_sets(
+    subject: str = "",
+    query: str = "",
+    status: str = "",
+    include_archived: bool = False,
+) -> list[dict]:
+    """列出当前学生的历史题集及最新轮次统计。"""
+    conn = get_db()
+    clauses = []
+    params = []
+    if not include_archived:
+        clauses.append("COALESCE(is_archived, 0) = 0")
+    if subject:
+        clauses.append("subject = ?")
+        params.append(subject)
+    if query and query.strip():
+        like = f"%{query.strip()}%"
+        clauses.append("(name LIKE ? OR COALESCE(description, '') LIKE ?)")
+        params.extend([like, like])
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    set_rows = conn.execute(
+        f"""
+        SELECT id, name, subject, description, source_type, source_set_id,
+               is_archived, created_at, updated_at, last_practiced_at
+        FROM practice_sets
+        {where_sql}
+        ORDER BY COALESCE(last_practiced_at, updated_at, created_at) DESC, id DESC
+        """,
+        params,
+    ).fetchall()
+
+    if not set_rows:
+        conn.close()
+        return []
+
+    set_ids = [r["id"] for r in set_rows]
+    placeholders = ",".join("?" for _ in set_ids)
+
+    item_rows = conn.execute(
+        f"""
+        SELECT psi.set_id, psi.file_path, psi.position,
+               CASE WHEN img.id IS NOT NULL THEN 1 ELSE 0 END AS exists_flag
+        FROM practice_set_items psi
+        LEFT JOIN images img ON img.file_path = psi.file_path
+        WHERE psi.set_id IN ({placeholders})
+        ORDER BY psi.set_id ASC, psi.position ASC, psi.id ASC
+        """,
+        set_ids,
+    ).fetchall()
+
+    item_counts: dict[int, int] = {}
+    preview_map: dict[int, list[str]] = {}
+    for ir in item_rows:
+        sid = ir["set_id"]
+        item_counts[sid] = item_counts.get(sid, 0) + 1
+        if ir["exists_flag"] and len(preview_map.get(sid, [])) < 3:
+            preview_map.setdefault(sid, []).append(ir["file_path"])
+
+    sess_rows = conn.execute(
+        f"""
+        SELECT id, set_id, round_no, status, total_count, correct_count,
+               wrong_count, duration_sec, started_at, finished_at
+        FROM practice_sessions
+        WHERE set_id IN ({placeholders})
+        ORDER BY set_id ASC, round_no DESC, id DESC
+        """,
+        set_ids,
+    ).fetchall()
+
+    sess_counts: dict[int, int] = {}
+    completed_counts: dict[int, int] = {}
+    latest_sess_map: dict[int, dict] = {}
+    for sr in sess_rows:
+        sid = sr["set_id"]
+        sess_counts[sid] = sess_counts.get(sid, 0) + 1
+        if sr["status"] == "completed":
+            completed_counts[sid] = completed_counts.get(sid, 0) + 1
+        if sid not in latest_sess_map:
+            latest_sess_map[sid] = {
+                "id": sr["id"],
+                "round_no": sr["round_no"],
+                "status": sr["status"],
+                "total_count": sr["total_count"] or 0,
+                "correct_count": sr["correct_count"] or 0,
+                "wrong_count": sr["wrong_count"] or 0,
+                "answered_count": (sr["correct_count"] or 0) + (sr["wrong_count"] or 0),
+                "duration_sec": sr["duration_sec"] or 0,
+                "started_at": sr["started_at"] or "",
+                "finished_at": sr["finished_at"] or "",
+            }
+
+    conn.close()
+
+    result = []
+    for r in set_rows:
+        sid = r["id"]
+        latest_sess = latest_sess_map.get(sid)
+        computed_status = _compute_set_status(latest_sess)
+        if status and computed_status != status:
+            continue
+        result.append(
+            {
+                "id": sid,
+                "name": r["name"],
+                "subject": r["subject"] or "",
+                "description": r["description"] or "",
+                "source_type": r["source_type"] or "manual",
+                "source_set_id": r["source_set_id"],
+                "is_archived": r["is_archived"] or 0,
+                "created_at": r["created_at"] or "",
+                "updated_at": r["updated_at"] or "",
+                "last_practiced_at": r["last_practiced_at"] or "",
+                "item_count": item_counts.get(sid, 0),
+                "session_count": sess_counts.get(sid, 0),
+                "completed_rounds": completed_counts.get(sid, 0),
+                "latest_session": latest_sess,
+                "computed_status": computed_status,
+                "preview_paths": preview_map.get(sid, []),
+            }
+        )
+    return result
+
+
+def get_practice_set_detail(set_id: int) -> dict | None:
+    """获取单份题集完整信息（含题目有序列表与多轮训练会话历史）。"""
+    conn = get_db()
+    srow = conn.execute(
+        """
+        SELECT id, name, subject, description, source_type, source_set_id,
+               is_archived, created_at, updated_at, last_practiced_at
+        FROM practice_sets
+        WHERE id = ?
+        """,
+        (set_id,),
+    ).fetchone()
+    if not srow:
+        conn.close()
+        return None
+
+    item_rows = conn.execute(
+        """
+        SELECT psi.id AS item_id, psi.file_path AS item_path, psi.position, psi.added_at,
+               img.id AS img_id, img.file_path, img.file_name, img.subject, img.title,
+               img.summary, img.content, img.tags, img.notes, img.mastery,
+               img.practice_count, img.last_practiced_at, img.solution,
+               img.difficulty, img.is_focus_practice, img.indexed_at, img.created_at
+        FROM practice_set_items psi
+        LEFT JOIN images img ON img.file_path = psi.file_path
+        WHERE psi.set_id = ?
+        ORDER BY psi.position ASC, psi.id ASC
+        """,
+        (set_id,),
+    ).fetchall()
+
+    items = []
+    for ir in item_rows:
+        is_missing = ir["img_id"] is None
+        items.append(
+            {
+                "position": ir["position"],
+                "file_path": ir["item_path"],
+                "added_at": ir["added_at"] or "",
+                "is_missing": is_missing,
+                "problem": None if is_missing else _deserialize_image_row(ir),
+            }
+        )
+
+    sess_rows = conn.execute(
+        """
+        SELECT id, set_id, round_no, status, total_count, correct_count,
+               wrong_count, duration_sec, started_at, finished_at
+        FROM practice_sessions
+        WHERE set_id = ?
+        ORDER BY round_no DESC, id DESC
+        """,
+        (set_id,),
+    ).fetchall()
+
+    ans_map_by_sess: dict[int, dict[str, dict]] = {}
+    if sess_rows:
+        sess_ids = [sr["id"] for sr in sess_rows]
+        ph = ",".join("?" for _ in sess_ids)
+        ans_rows = conn.execute(
+            f"""
+            SELECT session_id, file_path, result, used_hint, answered_at
+            FROM practice_session_answers
+            WHERE session_id IN ({ph})
+            ORDER BY id ASC
+            """,
+            sess_ids,
+        ).fetchall()
+        for ar in ans_rows:
+            ans_map_by_sess.setdefault(ar["session_id"], {})[ar["file_path"]] = {
+                "result": ar["result"],
+                "used_hint": bool(ar["used_hint"]),
+                "answered_at": ar["answered_at"] or "",
+            }
+
+    sessions = []
+    active_session = None
+    for sr in sess_rows:
+        sid = sr["id"]
+        answers = ans_map_by_sess.get(sid, {})
+        s_dict = {
+            "id": sid,
+            "set_id": sr["set_id"],
+            "round_no": sr["round_no"],
+            "status": sr["status"],
+            "total_count": sr["total_count"] or 0,
+            "correct_count": sr["correct_count"] or 0,
+            "wrong_count": sr["wrong_count"] or 0,
+            "answered_count": len(answers),
+            "duration_sec": sr["duration_sec"] or 0,
+            "started_at": sr["started_at"] or "",
+            "finished_at": sr["finished_at"] or "",
+            "answers": answers,
+        }
+        sessions.append(s_dict)
+        if active_session is None and s_dict["status"] == "in_progress":
+            active_session = s_dict
+
+    conn.close()
+
+    latest_session = sessions[0] if sessions else None
+    return {
+        "id": srow["id"],
+        "name": srow["name"],
+        "subject": srow["subject"] or "",
+        "description": srow["description"] or "",
+        "source_type": srow["source_type"] or "manual",
+        "source_set_id": srow["source_set_id"],
+        "is_archived": srow["is_archived"] or 0,
+        "created_at": srow["created_at"] or "",
+        "updated_at": srow["updated_at"] or "",
+        "last_practiced_at": srow["last_practiced_at"] or "",
+        "item_count": len(items),
+        "valid_item_count": sum(1 for it in items if not it["is_missing"]),
+        "missing_item_count": sum(1 for it in items if it["is_missing"]),
+        "computed_status": _compute_set_status(latest_session),
+        "items": items,
+        "sessions": sessions,
+        "active_session": active_session,
+        "latest_session": latest_session,
+    }
+
+
+def create_practice_set(
+    name: str,
+    subject: str,
+    file_paths: list[str],
+    description: str = "",
+    source_type: str = "manual",
+    source_set_id: int | None = None,
+) -> dict:
+    """创建新题集并写入有序题目明细。"""
+    clean_name = (name or "").strip()
+    if not clean_name:
+        raise ValueError("题集名称不能为空")
+    deduped = _dedupe_set_paths(file_paths)
+    if not deduped:
+        raise ValueError("请至少选择 1 道题目")
+    clean_source = source_type if source_type in ("manual", "smart", "retry") else "manual"
+    now = _now()
+
+    conn = get_db()
+    cur = conn.execute(
+        """
+        INSERT INTO practice_sets
+            (name, subject, description, source_type, source_set_id, is_archived, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+        """,
+        (clean_name, (subject or "").strip(), (description or "").strip(), clean_source, source_set_id, now, now),
+    )
+    set_id = cur.lastrowid
+    for pos, path in enumerate(deduped):
+        conn.execute(
+            """
+            INSERT INTO practice_set_items (set_id, file_path, position, added_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (set_id, path, pos, now),
+        )
+    conn.commit()
+    conn.close()
+    detail = get_practice_set_detail(set_id)
+    if detail is None:
+        raise ValueError("创建题集失败")
+    return detail
+
+
+def update_practice_set(
+    set_id: int,
+    name: str | None = None,
+    description: str | None = None,
+    is_archived: int | None = None,
+    file_paths: list[str] | None = None,
+) -> dict | None:
+    """更新题集元信息或整体重排题目顺序。"""
+    conn = get_db()
+    row = conn.execute("SELECT id FROM practice_sets WHERE id = ?", (set_id,)).fetchone()
+    if not row:
+        conn.close()
+        return None
+
+    updates = []
+    params = []
+    if name is not None:
+        clean_name = name.strip()
+        if not clean_name:
+            conn.close()
+            raise ValueError("题集名称不能为空")
+        updates.append("name = ?")
+        params.append(clean_name)
+    if description is not None:
+        updates.append("description = ?")
+        params.append(description.strip())
+    if is_archived is not None:
+        updates.append("is_archived = ?")
+        params.append(1 if is_archived else 0)
+
+    now = _now()
+    updates.append("updated_at = ?")
+    params.append(now)
+    params.append(set_id)
+    conn.execute(f"UPDATE practice_sets SET {', '.join(updates)} WHERE id = ?", params)
+
+    if file_paths is not None:
+        deduped = _dedupe_set_paths(file_paths)
+        existing_rows = conn.execute(
+            "SELECT file_path, added_at FROM practice_set_items WHERE set_id = ?",
+            (set_id,),
+        ).fetchall()
+        added_map = {r["file_path"]: r["added_at"] for r in existing_rows}
+        conn.execute("DELETE FROM practice_set_items WHERE set_id = ?", (set_id,))
+        for pos, path in enumerate(deduped):
+            conn.execute(
+                """
+                INSERT INTO practice_set_items (set_id, file_path, position, added_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (set_id, path, pos, added_map.get(path) or now),
+            )
+
+    conn.commit()
+    conn.close()
+    return get_practice_set_detail(set_id)
+
+
+def add_practice_set_items(set_id: int, file_paths: list[str]) -> dict | None:
+    """向已有题集末尾追加题目（自动去重）。"""
+    conn = get_db()
+    row = conn.execute("SELECT id FROM practice_sets WHERE id = ?", (set_id,)).fetchone()
+    if not row:
+        conn.close()
+        return None
+
+    existing_rows = conn.execute(
+        "SELECT file_path, position FROM practice_set_items WHERE set_id = ?",
+        (set_id,),
+    ).fetchall()
+    existing_set = {r["file_path"] for r in existing_rows}
+    next_pos = max((r["position"] for r in existing_rows), default=-1) + 1
+
+    deduped = _dedupe_set_paths(file_paths)
+    now = _now()
+    added_count = 0
+    skipped_count = 0
+    for path in deduped:
+        if path in existing_set:
+            skipped_count += 1
+            continue
+        conn.execute(
+            """
+            INSERT INTO practice_set_items (set_id, file_path, position, added_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (set_id, path, next_pos, now),
+        )
+        existing_set.add(path)
+        next_pos += 1
+        added_count += 1
+
+    conn.execute("UPDATE practice_sets SET updated_at = ? WHERE id = ?", (now, set_id))
+    conn.commit()
+    conn.close()
+    return {
+        "set": get_practice_set_detail(set_id),
+        "added_count": added_count,
+        "skipped_count": skipped_count,
+    }
+
+
+def _compact_set_positions(conn, set_id: int):
+    rows = conn.execute(
+        "SELECT id FROM practice_set_items WHERE set_id = ? ORDER BY position ASC, id ASC",
+        (set_id,),
+    ).fetchall()
+    for pos, r in enumerate(rows):
+        conn.execute("UPDATE practice_set_items SET position = ? WHERE id = ?", (pos, r["id"]))
+
+
+def remove_practice_set_item(set_id: int, file_path: str) -> dict | None:
+    """从题集中移出单道题目并重排剩余序号（不删除原错题）。"""
+    conn = get_db()
+    row = conn.execute("SELECT id FROM practice_sets WHERE id = ?", (set_id,)).fetchone()
+    if not row:
+        conn.close()
+        return None
+
+    candidates = _build_path_candidates(file_path)
+    for c in candidates:
+        conn.execute(
+            "DELETE FROM practice_set_items WHERE set_id = ? AND file_path = ?",
+            (set_id, c),
+        )
+    _compact_set_positions(conn, set_id)
+    conn.execute("UPDATE practice_sets SET updated_at = ? WHERE id = ?", (_now(), set_id))
+    conn.commit()
+    conn.close()
+    return get_practice_set_detail(set_id)
+
+
+def cleanup_missing_set_items(set_id: int) -> dict | None:
+    """清理题集中原错题已被删除的失效条目。"""
+    conn = get_db()
+    row = conn.execute("SELECT id FROM practice_sets WHERE id = ?", (set_id,)).fetchone()
+    if not row:
+        conn.close()
+        return None
+
+    conn.execute(
+        """
+        DELETE FROM practice_set_items
+        WHERE set_id = ?
+          AND NOT EXISTS (SELECT 1 FROM images img WHERE img.file_path = practice_set_items.file_path)
+        """,
+        (set_id,),
+    )
+    _compact_set_positions(conn, set_id)
+    conn.execute("UPDATE practice_sets SET updated_at = ? WHERE id = ?", (_now(), set_id))
+    conn.commit()
+    conn.close()
+    return get_practice_set_detail(set_id)
+
+
+def delete_practice_set(set_id: int) -> bool:
+    """删除题集及其训练记录（不影响原错题）。"""
+    conn = get_db()
+    row = conn.execute("SELECT id FROM practice_sets WHERE id = ?", (set_id,)).fetchone()
+    if not row:
+        conn.close()
+        return False
+    sess_ids = [
+        r["id"]
+        for r in conn.execute(
+            "SELECT id FROM practice_sessions WHERE set_id = ?", (set_id,)
+        ).fetchall()
+    ]
+    if sess_ids:
+        ph = ",".join("?" for _ in sess_ids)
+        conn.execute(
+            f"DELETE FROM practice_session_answers WHERE session_id IN ({ph})",
+            sess_ids,
+        )
+    conn.execute("DELETE FROM practice_sessions WHERE set_id = ?", (set_id,))
+    conn.execute("DELETE FROM practice_set_items WHERE set_id = ?", (set_id,))
+    conn.execute("DELETE FROM practice_sets WHERE id = ?", (set_id,))
+    conn.commit()
+    conn.close()
+    return True
+
+
+def _load_session_dict(conn, session_id: int) -> dict | None:
+    sr = conn.execute(
+        """
+        SELECT id, set_id, round_no, status, total_count, correct_count,
+               wrong_count, duration_sec, started_at, finished_at
+        FROM practice_sessions
+        WHERE id = ?
+        """,
+        (session_id,),
+    ).fetchone()
+    if not sr:
+        return None
+    ans_rows = conn.execute(
+        """
+        SELECT file_path, result, used_hint, answered_at
+        FROM practice_session_answers
+        WHERE session_id = ?
+        ORDER BY id ASC
+        """,
+        (session_id,),
+    ).fetchall()
+    answers = {
+        ar["file_path"]: {
+            "result": ar["result"],
+            "used_hint": bool(ar["used_hint"]),
+            "answered_at": ar["answered_at"] or "",
+        }
+        for ar in ans_rows
+    }
+    return {
+        "id": sr["id"],
+        "set_id": sr["set_id"],
+        "round_no": sr["round_no"],
+        "status": sr["status"],
+        "total_count": sr["total_count"] or 0,
+        "correct_count": sr["correct_count"] or 0,
+        "wrong_count": sr["wrong_count"] or 0,
+        "answered_count": len(answers),
+        "duration_sec": sr["duration_sec"] or 0,
+        "started_at": sr["started_at"] or "",
+        "finished_at": sr["finished_at"] or "",
+        "answers": answers,
+    }
+
+
+def start_or_resume_practice_session(
+    set_id: int, force_new: bool = False
+) -> dict | None:
+    """开启新一轮训练，或继续最近未完成的轮次。"""
+    conn = get_db()
+    srow = conn.execute("SELECT id FROM practice_sets WHERE id = ?", (set_id,)).fetchone()
+    if not srow:
+        conn.close()
+        return None
+
+    valid_count = conn.execute(
+        """
+        SELECT COUNT(*) AS c
+        FROM practice_set_items psi
+        INNER JOIN images img ON img.file_path = psi.file_path
+        WHERE psi.set_id = ?
+        """,
+        (set_id,),
+    ).fetchone()["c"]
+    if valid_count <= 0:
+        conn.close()
+        raise ValueError("该题集中没有可训练的有效题目")
+
+    if not force_new:
+        existing = conn.execute(
+            """
+            SELECT id FROM practice_sessions
+            WHERE set_id = ? AND status = 'in_progress'
+            ORDER BY round_no DESC, id DESC
+            LIMIT 1
+            """,
+            (set_id,),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE practice_sessions SET total_count = ? WHERE id = ?",
+                (valid_count, existing["id"]),
+            )
+            conn.commit()
+            res = _load_session_dict(conn, existing["id"])
+            conn.close()
+            return res
+
+    max_round = conn.execute(
+        "SELECT COALESCE(MAX(round_no), 0) AS m FROM practice_sessions WHERE set_id = ?",
+        (set_id,),
+    ).fetchone()["m"]
+    now = _now()
+    cur = conn.execute(
+        """
+        INSERT INTO practice_sessions
+            (set_id, round_no, status, total_count, correct_count, wrong_count, duration_sec, started_at)
+        VALUES (?, ?, 'in_progress', ?, 0, 0, 0, ?)
+        """,
+        (set_id, max_round + 1, valid_count, now),
+    )
+    sess_id = cur.lastrowid
+    conn.execute("UPDATE practice_sets SET last_practiced_at = ?, updated_at = ? WHERE id = ?", (now, now, set_id))
+    conn.commit()
+    res = _load_session_dict(conn, sess_id)
+    conn.close()
+    return res
+
+
+def record_practice_answer(
+    session_id: int,
+    file_path: str,
+    result: str,
+    used_hint: bool = False,
+    duration_sec: int | None = None,
+    mastery_override: str | None = None,
+) -> dict:
+    """记录本轮单题作答，并同步原错题练习次数（同轮只 +1）、时间线与掌握度。"""
+    if result not in ("correct", "wrong"):
+        raise ValueError("作答结果必须是 correct 或 wrong")
+    storage_path = _normalize_set_file_path(file_path)
+    if not storage_path:
+        raise ValueError("file_path 不能为空")
+
+    conn = get_db()
+    srow = conn.execute(
+        "SELECT id, set_id FROM practice_sessions WHERE id = ?", (session_id,)
+    ).fetchone()
+    if not srow:
+        conn.close()
+        raise ValueError("训练会话不存在")
+
+    now = _now()
+    existing_ans = conn.execute(
+        "SELECT id FROM practice_session_answers WHERE session_id = ? AND file_path = ?",
+        (session_id, storage_path),
+    ).fetchone()
+    is_first = existing_ans is None
+
+    if is_first:
+        conn.execute(
+            """
+            INSERT INTO practice_session_answers (session_id, file_path, result, used_hint, answered_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (session_id, storage_path, result, 1 if used_hint else 0, now),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE practice_session_answers
+            SET result = ?, used_hint = ?, answered_at = ?
+            WHERE session_id = ? AND file_path = ?
+            """,
+            (result, 1 if used_hint else 0, now, session_id, storage_path),
+        )
+
+    counts = conn.execute(
+        """
+        SELECT
+            SUM(CASE WHEN result = 'correct' THEN 1 ELSE 0 END) AS c_cnt,
+            SUM(CASE WHEN result = 'wrong' THEN 1 ELSE 0 END) AS w_cnt
+        FROM practice_session_answers
+        WHERE session_id = ?
+        """,
+        (session_id,),
+    ).fetchone()
+    correct_cnt = counts["c_cnt"] or 0
+    wrong_cnt = counts["w_cnt"] or 0
+
+    if duration_sec is not None:
+        safe_dur = max(0, int(duration_sec))
+        conn.execute(
+            """
+            UPDATE practice_sessions
+            SET correct_count = ?, wrong_count = ?, duration_sec = ?
+            WHERE id = ?
+            """,
+            (correct_cnt, wrong_cnt, safe_dur, session_id),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE practice_sessions
+            SET correct_count = ?, wrong_count = ?
+            WHERE id = ?
+            """,
+            (correct_cnt, wrong_cnt, session_id),
+        )
+
+    conn.execute(
+        "UPDATE practice_sets SET last_practiced_at = ?, updated_at = ? WHERE id = ?",
+        (now, now, srow["set_id"]),
+    )
+
+    # 同步回写原错题与时间线
+    updated_problem = None
+    candidates = _build_path_candidates(storage_path)
+    img_row = None
+    for c in candidates:
+        img_row = conn.execute(
+            """
+            SELECT id, file_path, mastery, practice_count, last_practiced_at
+            FROM images WHERE file_path = ?
+            """,
+            (c,),
+        ).fetchone()
+        if img_row:
+            break
+
+    if img_row:
+        cur_mastery = (img_row["mastery"] or "").strip()
+        new_mastery = cur_mastery
+        if mastery_override in ("mastered", "practice", "unfamiliar"):
+            new_mastery = mastery_override
+        elif result == "wrong" and cur_mastery == "mastered":
+            new_mastery = "practice"
+        elif result == "correct" and not used_hint and cur_mastery in ("", "unfamiliar"):
+            new_mastery = "practice"
+
+        cur_count = img_row["practice_count"] or 0
+        new_count = cur_count + 1 if is_first else cur_count
+        new_last = now if is_first else (img_row["last_practiced_at"] or now)
+
+        conn.execute(
+            """
+            UPDATE images
+            SET practice_count = ?, last_practiced_at = ?, mastery = ?
+            WHERE id = ?
+            """,
+            (new_count, new_last, new_mastery, img_row["id"]),
+        )
+        if is_first:
+            conn.execute(
+                "INSERT INTO practice_log (file_path, action, created_at) VALUES (?, ?, ?)",
+                (img_row["file_path"], "set_practice", now),
+            )
+        updated_problem = {
+            "file_path": img_row["file_path"],
+            "practice_count": new_count,
+            "last_practiced_at": new_last,
+            "mastery": new_mastery,
+        }
+
+    conn.commit()
+    session = _load_session_dict(conn, session_id)
+    conn.close()
+    return {
+        "session": session,
+        "answer": {
+            "file_path": storage_path,
+            "result": result,
+            "used_hint": bool(used_hint),
+            "answered_at": now,
+        },
+        "updated_problem": updated_problem,
+    }
+
+
+def update_session_duration(session_id: int, duration_sec: int) -> dict | None:
+    """保存训练会话当前累计用时。"""
+    conn = get_db()
+    row = conn.execute("SELECT id FROM practice_sessions WHERE id = ?", (session_id,)).fetchone()
+    if not row:
+        conn.close()
+        return None
+    safe_dur = max(0, int(duration_sec))
+    conn.execute(
+        "UPDATE practice_sessions SET duration_sec = ? WHERE id = ?",
+        (safe_dur, session_id),
+    )
+    conn.commit()
+    sess = _load_session_dict(conn, session_id)
+    conn.close()
+    return sess
+
+
+def finish_practice_session(
+    session_id: int, duration_sec: int | None = None
+) -> dict | None:
+    """结束本轮训练并返回本轮错题清单及上一轮对比数据。"""
+    conn = get_db()
+    srow = conn.execute(
+        "SELECT id, set_id, round_no FROM practice_sessions WHERE id = ?",
+        (session_id,),
+    ).fetchone()
+    if not srow:
+        conn.close()
+        return None
+
+    counts = conn.execute(
+        """
+        SELECT
+            SUM(CASE WHEN result = 'correct' THEN 1 ELSE 0 END) AS c_cnt,
+            SUM(CASE WHEN result = 'wrong' THEN 1 ELSE 0 END) AS w_cnt
+        FROM practice_session_answers
+        WHERE session_id = ?
+        """,
+        (session_id,),
+    ).fetchone()
+    correct_cnt = counts["c_cnt"] or 0
+    wrong_cnt = counts["w_cnt"] or 0
+    now = _now()
+
+    if duration_sec is not None:
+        conn.execute(
+            """
+            UPDATE practice_sessions
+            SET status = 'completed', finished_at = ?, correct_count = ?, wrong_count = ?, duration_sec = ?
+            WHERE id = ?
+            """,
+            (now, correct_cnt, wrong_cnt, max(0, int(duration_sec)), session_id),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE practice_sessions
+            SET status = 'completed', finished_at = ?, correct_count = ?, wrong_count = ?
+            WHERE id = ?
+            """,
+            (now, correct_cnt, wrong_cnt, session_id),
+        )
+    conn.execute(
+        "UPDATE practice_sets SET last_practiced_at = ?, updated_at = ? WHERE id = ?",
+        (now, now, srow["set_id"]),
+    )
+
+    wrong_rows = conn.execute(
+        """
+        SELECT psa.file_path
+        FROM practice_session_answers psa
+        LEFT JOIN practice_set_items psi
+               ON psi.set_id = ? AND psi.file_path = psa.file_path
+        WHERE psa.session_id = ? AND psa.result = 'wrong'
+        ORDER BY COALESCE(psi.position, 999999) ASC, psa.id ASC
+        """,
+        (srow["set_id"], session_id),
+    ).fetchall()
+    wrong_file_paths = [r["file_path"] for r in wrong_rows]
+
+    prev_row = conn.execute(
+        """
+        SELECT id FROM practice_sessions
+        WHERE set_id = ? AND status = 'completed' AND round_no < ?
+        ORDER BY round_no DESC, id DESC
+        LIMIT 1
+        """,
+        (srow["set_id"], srow["round_no"]),
+    ).fetchone()
+    prev_session = _load_session_dict(conn, prev_row["id"]) if prev_row else None
+
+    conn.commit()
+    session = _load_session_dict(conn, session_id)
+    conn.close()
+    return {
+        "session": session,
+        "wrong_file_paths": wrong_file_paths,
+        "prev_session": prev_session,
+    }
+
+
+def create_retry_set_from_session(
+    set_id: int, session_id: int, name: str | None = None
+) -> dict:
+    """将指定轮次中标记为「仍需巩固」的题目一键生成二刷巩固题集。"""
+    conn = get_db()
+    orig = conn.execute(
+        "SELECT id, name, subject FROM practice_sets WHERE id = ?", (set_id,)
+    ).fetchone()
+    if not orig:
+        conn.close()
+        raise ValueError("原题集不存在")
+
+    wrong_rows = conn.execute(
+        """
+        SELECT psa.file_path
+        FROM practice_session_answers psa
+        INNER JOIN images img ON img.file_path = psa.file_path
+        LEFT JOIN practice_set_items psi
+               ON psi.set_id = ? AND psi.file_path = psa.file_path
+        WHERE psa.session_id = ? AND psa.result = 'wrong'
+        ORDER BY COALESCE(psi.position, 999999) ASC, psa.id ASC
+        """,
+        (set_id, session_id),
+    ).fetchall()
+    conn.close()
+
+    wrong_paths = [r["file_path"] for r in wrong_rows]
+    if not wrong_paths:
+        raise ValueError("本轮没有待巩固的错题")
+
+    retry_name = (name or "").strip() or f"{orig['name']} · 二刷巩固"
+    return create_practice_set(
+        name=retry_name,
+        subject=orig["subject"] or "",
+        file_paths=wrong_paths,
+        description=f"来自题集「{orig['name']}」的待巩固错题",
+        source_type="retry",
+        source_set_id=set_id,
+    )

@@ -1099,6 +1099,169 @@ def toggle_focus_practice(data: dict):
     }
 
 
+# ============== 题集（组题与多轮训练） ==============
+
+
+@app.get("/api/practice-sets")
+def api_list_practice_sets(
+    subject: str = "",
+    q: str = "",
+    status: str = "",
+    include_archived: bool = False,
+):
+    sets = db.list_practice_sets(
+        subject=subject.strip(),
+        query=q.strip(),
+        status=status.strip(),
+        include_archived=include_archived,
+    )
+    return {"sets": sets}
+
+
+@app.post("/api/practice-sets")
+def api_create_practice_set(data: dict):
+    try:
+        pset = db.create_practice_set(
+            name=data.get("name", ""),
+            subject=data.get("subject", ""),
+            file_paths=data.get("file_paths") or [],
+            description=data.get("description", ""),
+            source_type=data.get("source_type", "manual"),
+            source_set_id=data.get("source_set_id"),
+        )
+        return {"set": pset}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/practice-sets/{set_id}")
+def api_get_practice_set(set_id: int):
+    pset = db.get_practice_set_detail(set_id)
+    if pset is None:
+        raise HTTPException(status_code=404, detail="题集不存在")
+    return {"set": pset}
+
+
+@app.put("/api/practice-sets/{set_id}")
+def api_update_practice_set(set_id: int, data: dict):
+    try:
+        pset = db.update_practice_set(
+            set_id=set_id,
+            name=data.get("name") if "name" in data else None,
+            description=data.get("description") if "description" in data else None,
+            is_archived=data.get("is_archived") if "is_archived" in data else None,
+            file_paths=data.get("file_paths") if "file_paths" in data else None,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if pset is None:
+        raise HTTPException(status_code=404, detail="题集不存在")
+    return {"set": pset}
+
+
+@app.post("/api/practice-sets/{set_id}/items")
+def api_add_practice_set_items(set_id: int, data: dict):
+    res = db.add_practice_set_items(set_id, data.get("file_paths") or [])
+    if res is None:
+        raise HTTPException(status_code=404, detail="题集不存在")
+    return res
+
+
+@app.delete("/api/practice-sets/{set_id}/items")
+def api_remove_practice_set_item(
+    set_id: int,
+    file_path: str = "",
+    cleanup_missing: bool = False,
+):
+    if cleanup_missing:
+        pset = db.cleanup_missing_set_items(set_id)
+    else:
+        if not file_path:
+            raise HTTPException(status_code=400, detail="file_path 不能为空")
+        pset = db.remove_practice_set_item(set_id, file_path)
+    if pset is None:
+        raise HTTPException(status_code=404, detail="题集不存在")
+    return {"set": pset}
+
+
+@app.delete("/api/practice-sets/{set_id}")
+def api_delete_practice_set(set_id: int):
+    ok = db.delete_practice_set(set_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="题集不存在")
+    return {"status": "ok"}
+
+
+@app.post("/api/practice-sets/{set_id}/sessions")
+def api_start_practice_session(set_id: int, data: dict | None = None):
+    payload = data or {}
+    try:
+        sess = db.start_or_resume_practice_session(
+            set_id=set_id,
+            force_new=bool(payload.get("force_new", False)),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if sess is None:
+        raise HTTPException(status_code=404, detail="题集不存在")
+    return {"session": sess}
+
+
+@app.put("/api/practice-sets/sessions/{session_id}/answer")
+def api_record_practice_answer(session_id: int, data: dict):
+    try:
+        res = db.record_practice_answer(
+            session_id=session_id,
+            file_path=data.get("file_path", ""),
+            result=data.get("result", ""),
+            used_hint=bool(data.get("used_hint", False)),
+            duration_sec=data.get("duration_sec") if "duration_sec" in data else None,
+            mastery_override=data.get("mastery_override"),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return res
+
+
+@app.put("/api/practice-sets/sessions/{session_id}/duration")
+def api_update_practice_duration(session_id: int, data: dict):
+    sess = db.update_session_duration(
+        session_id=session_id,
+        duration_sec=int(data.get("duration_sec", 0) or 0),
+    )
+    if sess is None:
+        raise HTTPException(status_code=404, detail="训练会话不存在")
+    return {"session": sess}
+
+
+@app.put("/api/practice-sets/sessions/{session_id}/finish")
+def api_finish_practice_session(session_id: int, data: dict | None = None):
+    payload = data or {}
+    res = db.finish_practice_session(
+        session_id=session_id,
+        duration_sec=payload.get("duration_sec") if "duration_sec" in payload else None,
+    )
+    if res is None:
+        raise HTTPException(status_code=404, detail="训练会话不存在")
+    return res
+
+
+@app.post("/api/practice-sets/{set_id}/retry-wrong")
+def api_retry_wrong_practice_set(set_id: int, data: dict):
+    session_id = data.get("session_id")
+    if session_id is None:
+        raise HTTPException(status_code=400, detail="session_id 不能为空")
+    try:
+        pset = db.create_retry_set_from_session(
+            set_id=set_id,
+            session_id=int(session_id),
+            name=data.get("name"),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"set": pset}
+
+
 @app.post("/api/solution-image")
 def upload_solution_image(data: dict):
     file_path = data.get("file_path", "")
