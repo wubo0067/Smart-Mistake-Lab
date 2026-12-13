@@ -27,3 +27,6 @@ dist/
 # IDE
 .vscode/
 .idea/
+
+# User uploaded homework papers
+server/homework_papers/

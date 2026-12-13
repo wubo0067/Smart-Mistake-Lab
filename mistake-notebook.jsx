@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
-import { X, Plus, Search, Loader2, Sparkles, Trash2, BookOpen, AlertCircle, RefreshCw, FolderOpen, Settings, Edit3, Check, ChevronLeft, ChevronRight, ChevronDown, Target, History, ZoomIn, ZoomOut, Maximize, Maximize2, Minimize2, RotateCcw, RotateCw, Send, Square, MessageSquare, Upload, Activity, FileText, Link2, Images, Bold, Highlighter, Eraser, Layers, Wand2, ListChecks, ArrowUp, ArrowDown } from 'lucide-react';
+import { X, Plus, Search, Loader2, Sparkles, Trash2, BookOpen, AlertCircle, RefreshCw, FolderOpen, Settings, Edit3, Check, ChevronLeft, ChevronRight, ChevronDown, Target, History, ZoomIn, ZoomOut, Maximize, Maximize2, Minimize2, RotateCcw, RotateCw, Send, Square, MessageSquare, Upload, Activity, FileText, Link2, Images, Bold, Highlighter, Eraser, Layers, Wand2, ListChecks, ArrowUp, ArrowDown, ClipboardCheck } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -24,6 +24,7 @@ import {
 } from './src/utils/problemKbChat.js';
 import { PracticeSetsTab, SmartPickModal } from './src/components/PracticeSetsTab.jsx';
 import { FloatingKbChatWindow } from './src/components/ProblemKbChat.jsx';
+import { HomeworkGradingTab } from './src/components/HomeworkGradingTab.jsx';
 import {
   THEME_LIST,
   getThemeMeta,
@@ -397,6 +398,64 @@ const API = {
   async unbindProblemKbSession(filePath, threadId) {
     return (await apiFetch(
       `/api/problem-kb-sessions?file_path=${encodeURIComponent(filePath)}&thread_id=${encodeURIComponent(threadId)}`,
+      { method: 'DELETE' }
+    )).json();
+  },
+  // --- 作业卷批改（初中老师多图联合批改）API ---
+  homeworkImageUrl(relPath) {
+    const sid = getStudentId();
+    const sidQ = sid ? `&sid=${encodeURIComponent(sid)}` : '';
+    return `/api/homework-image?path=${encodeURIComponent(relPath)}${sidQ}`;
+  },
+  async listHomeworkPapers(params = {}) {
+    const qs = new URLSearchParams();
+    if (params.subject) qs.set('subject', params.subject);
+    if (params.q) qs.set('q', params.q);
+    const qsStr = qs.toString();
+    return (await apiFetch('/api/homework/papers' + (qsStr ? `?${qsStr}` : ''))).json();
+  },
+  async getHomeworkAnalytics(subject = '') {
+    const qs = subject ? `?subject=${encodeURIComponent(subject)}` : '';
+    return (await apiFetch(`/api/homework/analytics${qs}`)).json();
+  },
+  async createAndGradeHomework(payload) {
+    return (await apiFetch('/api/homework/papers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })).json();
+  },
+  async getHomeworkPaper(paperId) {
+    return (await apiFetch(`/api/homework/papers/${encodeURIComponent(paperId)}`)).json();
+  },
+  async regradeHomeworkPaper(paperId) {
+    return (await apiFetch(`/api/homework/papers/${encodeURIComponent(paperId)}/regrade`, {
+      method: 'POST',
+    })).json();
+  },
+  async updateHomeworkQuestion(paperId, questionId, payload) {
+    return (await apiFetch(
+      `/api/homework/papers/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(questionId)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    )).json();
+  },
+  async importHomeworkQuestionToMistake(paperId, questionId, payload) {
+    return (await apiFetch(
+      `/api/homework/papers/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(questionId)}/import-mistake`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    )).json();
+  },
+  async deleteHomeworkPaper(paperId, deleteFiles = false) {
+    return (await apiFetch(
+      `/api/homework/papers/${encodeURIComponent(paperId)}?delete_files=${deleteFiles ? 'true' : 'false'}`,
       { method: 'DELETE' }
     )).json();
   },
@@ -4663,6 +4722,314 @@ const CSS = `
   white-space: nowrap;
 }
 .mnb .ai-sel-ask-pill:hover { filter: brightness(1.06); }
+
+/* ===== 作业卷批改（Homework Grading）===== */
+.mnb .hw-create { display: flex; flex-direction: column; gap: 16px; max-width: 960px; }
+.mnb .hw-create-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.mnb .hw-create-head h2 { margin: 0 0 4px; font-size: 20px; color: var(--ink); }
+.mnb .hw-dir-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 10px; border-radius: 8px;
+  background: var(--surface-muted); border: 1px solid var(--grid);
+  font-size: 12px; color: var(--ink-soft); max-width: 380px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mnb .hw-link-btn { border: none; background: transparent; color: var(--accent-2-ink); cursor: pointer; padding: 2px; display: inline-flex; }
+.mnb .hw-form-grid { display: grid; grid-template-columns: 1fr 1.2fr; gap: 14px; }
+.mnb .hw-dropzone {
+  border: 2px dashed var(--accent-2); border-radius: 12px;
+  background: var(--ai-card-bg); color: var(--ink);
+  padding: 30px 20px; text-align: center; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  transition: all .15s ease;
+}
+.mnb .hw-dropzone.drag-over, .mnb .hw-dropzone:hover { background: var(--ai-card-q-bg); }
+.mnb .hw-dropzone-title { font-size: 14.5px; font-weight: 700; }
+.mnb .hw-dropzone kbd {
+  padding: 1px 6px; border-radius: 4px; border: 1px solid var(--panel-border);
+  background: var(--card); font-size: 12px; font-family: ui-monospace, Consolas, monospace;
+}
+.mnb .hw-draft-section { display: flex; flex-direction: column; gap: 10px; }
+.mnb .hw-draft-head { display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: var(--ink); }
+.mnb .hw-draft-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+.mnb .hw-draft-card {
+  position: relative; border: 1.5px solid var(--grid); border-radius: 10px;
+  background: var(--card); padding: 8px; display: flex; flex-direction: column; gap: 8px;
+}
+.mnb .hw-draft-badge {
+  position: absolute; top: 6px; left: 6px; z-index: 2;
+  padding: 1px 8px; border-radius: 999px;
+  background: var(--accent-2); color: #fff; font-size: 11px; font-weight: 700;
+}
+.mnb .hw-draft-thumb {
+  height: 140px; border-radius: 6px; overflow: hidden;
+  background: var(--img-frame-bg); display: flex; align-items: center; justify-content: center;
+}
+.mnb .hw-draft-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.mnb .hw-draft-ops { display: flex; justify-content: center; gap: 4px; }
+.mnb .hw-create-foot { display: flex; justify-content: flex-end; }
+.mnb .hw-submit-btn { padding: 10px 22px; font-size: 14.5px; }
+
+/* 批改详情双栏对照 */
+.mnb .hw-detail { display: flex; flex-direction: column; gap: 12px; }
+.mnb .hw-detail-topbar {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding-bottom: 10px; border-bottom: 1.5px dashed var(--grid);
+}
+.mnb .hw-detail-topbar h2 { margin: 0; font-size: 19px; color: var(--ink); }
+.mnb .hw-detail-split { display: grid; grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.18fr); gap: 16px; align-items: start; }
+.mnb .hw-pages-col { position: sticky; top: 0; display: flex; flex-direction: column; gap: 10px; }
+.mnb .hw-pages-strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+.mnb .hw-page-thumb {
+  flex-shrink: 0; width: 72px; padding: 4px; border-radius: 8px;
+  border: 1.5px solid var(--grid); background: var(--card); cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; color: var(--ink-soft);
+}
+.mnb .hw-page-thumb.active { border-color: var(--accent-2); color: var(--accent-2-ink); font-weight: 700; box-shadow: 0 2px 8px var(--shadow); }
+.mnb .hw-page-thumb img { width: 60px; height: 68px; object-fit: cover; border-radius: 4px; background: var(--img-frame-bg); }
+.mnb .hw-page-thumb-label { line-height: 1.2; }
+.mnb .hw-page-thumb-meta { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--ink-soft); line-height: 1.2; }
+.mnb .hw-page-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.mnb .hw-page-dot.ok { background: #2E9E5B; }
+.mnb .hw-page-dot.partial { background: #E5A93C; }
+.mnb .hw-page-dot.wrong { background: #D64545; }
+.mnb .hw-page-dot.none { background: var(--grid); }
+.mnb .hw-page-nav-group { display: inline-flex; align-items: center; gap: 6px; }
+.mnb .hw-page-nav-label { font-weight: 700; color: var(--ink); font-size: 12px; }
+.mnb .hw-page-viewer {
+  border: 1.5px solid var(--grid); border-radius: 10px; background: var(--card); overflow: hidden;
+}
+.mnb .hw-page-viewer-tools {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 6px 10px; background: var(--surface-soft); border-bottom: 1px solid var(--grid);
+  font-size: 12px; color: var(--ink-soft);
+}
+.mnb .hw-page-img-frame {
+  padding: 10px; background: var(--img-frame-bg);
+  display: flex; align-items: center; justify-content: center;
+  max-height: 62vh; overflow: auto; cursor: zoom-in;
+}
+.mnb .hw-page-img-frame img { max-width: 100%; max-height: 58vh; object-fit: contain; }
+
+/* 整卷总结与逐题卡片 */
+.mnb .hw-questions-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.mnb .hw-summary-card {
+  border: 1.5px solid var(--ai-card-border); border-left: 4px solid var(--accent-2);
+  border-radius: 10px; background: var(--ai-card-bg); padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.mnb .hw-summary-stats { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.mnb .hw-acc-ring {
+  padding: 6px 14px; border-radius: 10px; background: var(--card);
+  border: 1.5px solid var(--accent-2); display: flex; flex-direction: column; align-items: center;
+}
+.mnb .hw-acc-ring strong { font-size: 20px; color: var(--accent-2-ink); line-height: 1.2; }
+.mnb .hw-acc-ring span { font-size: 11px; color: var(--ink-soft); }
+.mnb .hw-count-chips { display: flex; gap: 8px; flex-wrap: wrap; }
+.mnb .hw-vchip { padding: 3px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 700; }
+.mnb .hw-vchip.correct { background: rgba(46, 158, 91, 0.14); color: #166534; }
+.mnb .hw-vchip.partial { background: var(--ai-sub-badge-bg); color: var(--ai-sub-badge-text); }
+.mnb .hw-vchip.wrong { background: rgba(214, 69, 69, 0.12); color: #b91c1c; }
+.mnb .hw-vchip.blank { background: var(--surface-muted); color: var(--ink-soft); }
+.mnb .hw-blank-hint { font-size: 11.5px; color: var(--ink-soft); }
+.mnb .hw-teacher-comment { display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; line-height: 1.65; color: var(--ai-card-text); }
+.mnb .hw-comment-title { font-size: 13.5px; font-weight: 800; color: var(--ink); }
+.mnb .hw-comment-sections { display: flex; flex-direction: column; gap: 8px; }
+.mnb .hw-comment-section {
+  background: var(--card); border: 1px solid var(--ai-card-border);
+  border-radius: 8px; padding: 9px 12px; display: flex; flex-direction: column; gap: 6px;
+}
+.mnb .hw-comment-badge {
+  align-self: flex-start; padding: 2px 9px; border-radius: 999px;
+  background: var(--ai-card-bg); border: 1px solid var(--ai-card-border);
+  color: var(--accent-2-ink); font-size: 11.5px; font-weight: 700;
+}
+.mnb .hw-comment-paras { display: flex; flex-direction: column; gap: 5px; }
+.mnb .hw-comment-para { margin: 0; font-size: 13px; line-height: 1.65; color: var(--ink); }
+.mnb .hw-comment-lead { color: var(--accent-2-ink); margin-right: 3px; }
+.mnb .hw-weak-box {
+  border: 1.5px solid var(--kb-warn-border); border-left: 4px solid var(--kb-warn-border);
+  border-radius: 9px; background: var(--kb-warn-bg); padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.mnb .hw-weak-box-title { font-size: 13px; font-weight: 800; color: var(--kb-warn-text); }
+.mnb .hw-weak-grid { display: flex; flex-wrap: wrap; gap: 7px; }
+.mnb .hw-weak-pill {
+  display: inline-flex; align-items: flex-start; gap: 6px;
+  padding: 5px 10px; border-radius: 8px;
+  background: var(--ai-sub-badge-bg); border: 1px solid var(--ai-sub-badge-border);
+  color: var(--ai-sub-badge-text); font-size: 12.5px; font-weight: 700; line-height: 1.4;
+  max-width: 100%;
+}
+.mnb .hw-weak-idx {
+  flex-shrink: 0; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--kb-warn-border); color: #fff;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 800; margin-top: 1px;
+}
+.mnb .hw-weak-text { word-break: break-word; }
+.mnb .hw-page-scope-bar {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px;
+  border-radius: 10px; background: var(--surface-soft); border: 1px solid var(--grid);
+  align-self: flex-start; flex-wrap: wrap;
+}
+.mnb .hw-scope-btn {
+  padding: 5px 12px; border-radius: 7px; border: 1px solid transparent;
+  background: transparent; color: var(--ink-soft); font-size: 12.5px; font-weight: 600;
+  cursor: pointer; transition: all .15s ease;
+}
+.mnb .hw-scope-btn:hover { color: var(--ink); }
+.mnb .hw-scope-btn.active {
+  background: var(--card); border-color: var(--accent-2); color: var(--accent-2-ink);
+  font-weight: 700; box-shadow: 0 2px 6px var(--shadow);
+}
+.mnb .hw-empty-page-card {
+  padding: 24px 16px; border-radius: 10px; border: 1.5px dashed var(--grid);
+  background: var(--surface-soft); text-align: center;
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+}
+.mnb .hw-empty-page-title { font-size: 14px; font-weight: 700; color: var(--ink); }
+.mnb .hw-empty-page-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+
+.mnb .hw-q-list { display: flex; flex-direction: column; gap: 10px; }
+.mnb .hw-q-card {
+  border: 1.5px solid var(--grid); border-radius: 10px; background: var(--card);
+  padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+  cursor: pointer; transition: border-color .15s ease;
+}
+.mnb .hw-q-card.correct { border-left: 4px solid #2E9E5B; }
+.mnb .hw-q-card.partial { border-left: 4px solid #E5A93C; }
+.mnb .hw-q-card.wrong { border-left: 4px solid #D64545; }
+.mnb .hw-q-card.blank { border-left: 4px solid #94a3b8; }
+.mnb .hw-q-card.active { border-color: var(--accent-2); box-shadow: 0 4px 14px var(--shadow); }
+.mnb .hw-q-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mnb .hw-q-no { font-size: 14px; font-weight: 800; color: var(--ink); }
+.mnb .hw-q-type { padding: 1px 7px; border-radius: 5px; background: var(--surface-muted); color: var(--ink-soft); font-size: 11.5px; font-weight: 600; }
+.mnb .hw-verdict-badge { padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700; }
+.mnb .hw-verdict-badge.correct { background: rgba(46, 158, 91, 0.14); color: #166534; }
+.mnb .hw-verdict-badge.partial { background: var(--ai-sub-badge-bg); color: var(--ai-sub-badge-text); }
+.mnb .hw-verdict-badge.wrong { background: rgba(214, 69, 69, 0.12); color: #b91c1c; }
+.mnb .hw-verdict-badge.blank { background: var(--surface-muted); color: var(--ink-soft); }
+.mnb .hw-q-head-right { margin-left: auto; }
+.mnb .hw-import-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 9px; border-radius: 6px;
+  border: 1px solid var(--accent-2); background: var(--card); color: var(--accent-2-ink);
+  font-size: 11.5px; font-weight: 700; cursor: pointer;
+}
+.mnb .hw-import-btn:hover { background: var(--ai-card-bg); }
+.mnb .hw-imported-badge {
+  display: inline-flex; align-items: center; gap: 3px;
+  padding: 2px 8px; border-radius: 999px;
+  background: rgba(46, 158, 91, 0.14); color: #166534; font-size: 11.5px; font-weight: 700;
+}
+.mnb .hw-q-stem { font-size: 13.5px; color: var(--ink); line-height: 1.6; }
+.mnb .hw-ans-compare {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+  padding: 8px 10px; border-radius: 7px; background: var(--surface-soft); font-size: 13px; color: var(--ink);
+}
+.mnb .hw-steps-box {
+  padding: 8px 10px; border-radius: 7px; background: var(--paper); border: 1px solid var(--grid);
+  display: flex; flex-direction: column; gap: 5px;
+}
+.mnb .hw-sub-label { font-size: 11.5px; font-weight: 700; color: var(--ink-soft); margin-bottom: 2px; }
+.mnb .hw-step-row { display: flex; align-items: flex-start; gap: 7px; font-size: 13px; line-height: 1.5; }
+.mnb .hw-step-icon { flex-shrink: 0; font-weight: 800; width: 16px; text-align: center; }
+.mnb .hw-step-row.ok .hw-step-icon { color: #2E9E5B; }
+.mnb .hw-step-row.error .hw-step-icon { color: #D64545; }
+.mnb .hw-step-row.missing .hw-step-icon { color: #D9A013; }
+.mnb .hw-step-comment { color: var(--ink-soft); font-size: 12px; }
+.mnb .hw-deduction-box {
+  padding: 7px 10px; border-radius: 7px; font-size: 12.5px;
+  background: var(--kb-warn-bg); border: 1px solid var(--kb-warn-border); color: var(--kb-warn-text);
+}
+.mnb .hw-deduction-box ul { margin: 4px 0 0 18px; padding: 0; }
+.mnb .hw-analysis-box { font-size: 13px; color: var(--ink); line-height: 1.6; }
+.mnb .hw-model-sol {
+  border: 1px dashed var(--ai-card-border); border-radius: 7px; padding: 6px 10px; background: var(--ai-card-bg-compact);
+}
+.mnb .hw-model-sol summary { cursor: pointer; font-size: 12.5px; font-weight: 700; color: var(--ai-tag-text); }
+.mnb .hw-model-sol-body { margin-top: 6px; font-size: 13px; }
+.mnb .hw-q-footer {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding-top: 6px; border-top: 1px dashed var(--grid);
+}
+.mnb .hw-q-tags { display: flex; gap: 5px; flex-wrap: wrap; }
+.mnb .hw-manual-pills { display: inline-flex; align-items: center; gap: 4px; }
+.mnb .hw-mini-verdict {
+  padding: 2px 6px; border-radius: 6px; border: 1px solid var(--grid);
+  background: var(--card); cursor: pointer; font-size: 12px; opacity: 0.6;
+}
+.mnb .hw-mini-verdict.active { opacity: 1; border-color: var(--accent-2); background: var(--ai-card-bg); }
+
+/* 历史分析 */
+.mnb .hw-analytics { display: flex; flex-direction: column; gap: 14px; }
+.mnb .hw-an-grid { display: grid; grid-template-columns: 1.25fr 0.75fr; gap: 14px; }
+.mnb .hw-an-card {
+  border: 1.5px solid var(--grid); border-radius: 10px; background: var(--card); padding: 14px 16px;
+}
+.mnb .hw-an-card h3 { margin: 0 0 12px; font-size: 14.5px; color: var(--ink); }
+.mnb .hw-trend-bars { display: flex; align-items: flex-end; gap: 10px; overflow-x: auto; height: 150px; padding-top: 18px; }
+.mnb .hw-trend-col {
+  flex: 1 0 42px; max-width: 60px; height: 100%; border: none; background: transparent;
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; cursor: pointer;
+}
+.mnb .hw-trend-val { font-size: 10.5px; font-weight: 700; color: var(--accent-2-ink); }
+.mnb .hw-trend-track {
+  width: 22px; flex: 1; border-radius: 6px; background: var(--surface-muted);
+  display: flex; align-items: flex-end; overflow: hidden;
+}
+.mnb .hw-trend-fill { width: 100%; background: var(--accent-2); border-radius: 6px 6px 0 0; }
+.mnb .hw-trend-date { font-size: 10.5px; color: var(--ink-soft); }
+.mnb .hw-type-bars, .mnb .hw-weak-list { display: flex; flex-direction: column; gap: 10px; }
+.mnb .hw-type-row { display: grid; grid-template-columns: 56px 1fr 90px; align-items: center; gap: 8px; font-size: 12.5px; }
+.mnb .hw-type-name { font-weight: 700; color: var(--ink); }
+.mnb .hw-type-stat { text-align: right; font-weight: 700; color: var(--ink); }
+.mnb .hw-weak-bar-row { display: grid; grid-template-columns: 32px minmax(110px, 220px) 1fr 48px; align-items: center; gap: 8px; font-size: 12.5px; }
+.mnb .hw-weak-rank { font-weight: 800; color: var(--ai-sub-badge-text); }
+.mnb .hw-weak-name { color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mnb .ps-progress-fill.warn { background: #E5A93C; }
+
+/* 错题框选裁图入库弹窗 */
+.mnb .hw-crop-modal {
+  position: relative; width: min(980px, 94vw); max-height: 90vh;
+  background: var(--card); border: 2px solid var(--panel-border); border-radius: 14px;
+  display: flex; flex-direction: column; overflow: hidden;
+  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.28);
+}
+.mnb .hw-crop-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 16px; border-bottom: 1px solid var(--grid);
+}
+.mnb .hw-crop-title { display: inline-flex; align-items: center; gap: 7px; font-size: 15.5px; font-weight: 800; color: var(--ink); }
+.mnb .hw-crop-body { display: grid; grid-template-columns: 1.35fr 0.65fr; gap: 16px; padding: 14px 16px; overflow-y: auto; flex: 1; }
+.mnb .hw-crop-mode-bar { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+.mnb .hw-crop-stage {
+  border: 1.5px solid var(--grid); border-radius: 8px; background: var(--surface-muted);
+  padding: 8px; max-height: 60vh; overflow: auto; display: flex; justify-content: center;
+}
+.mnb .hw-crop-img-wrap { position: relative; display: inline-block; cursor: crosshair; user-select: none; }
+.mnb .hw-crop-img-wrap img { display: block; max-width: 100%; max-height: 56vh; }
+.mnb .hw-crop-rect {
+  position: absolute; border: 2px solid var(--accent-2);
+  background: rgba(14, 135, 168, 0.14);
+  box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.35);
+  pointer-events: none;
+}
+.mnb .hw-crop-right { display: flex; flex-direction: column; gap: 12px; }
+.mnb .hw-crop-summary-preview {
+  margin: 0; padding: 10px 12px; border-radius: 8px;
+  border: 1px solid var(--grid); background: var(--surface-soft);
+  font-family: inherit; font-size: 12.5px; line-height: 1.55; white-space: pre-wrap;
+  max-height: 300px; overflow-y: auto; color: var(--ink);
+}
+
+@media (max-width: 980px) {
+  .mnb .hw-form-grid, .mnb .hw-detail-split, .mnb .hw-an-grid, .mnb .hw-crop-body, .mnb .hw-ans-compare {
+    grid-template-columns: 1fr;
+  }
+  .mnb .hw-pages-col { position: static; }
+}
 `;
 
 // ============== TAG PILL (with inline editing) ==============
@@ -6784,6 +7151,9 @@ export default function App() {
 
   // --- Config state ---
   const [imageDir, setImageDir] = useState('');
+  const [homeworkDirInput, setHomeworkDirInput] = useState('');
+  const [effectiveHomeworkDir, setEffectiveHomeworkDir] = useState('');
+  const [hwPreview, setHwPreview] = useState(null); // { urls, index, alt }
   const [dirInput, setDirInput] = useState('');
   const [dirSaving, setDirSaving] = useState(false);
   const [dirMsg, setDirMsg] = useState('');
@@ -7030,6 +7400,8 @@ export default function App() {
     API.getConfig().then((c) => {
       setImageDir(c.image_dir || '');
       setDirInput(c.image_dir || '');
+      setHomeworkDirInput(c.homework_dir || '');
+      setEffectiveHomeworkDir(c.effective_homework_dir || '');
       const v = Number(c.focus_timeout_hours);
       if (v > 0) { setFocusTimeoutHours(v); setFocusTimeoutInput(String(v)); }
       const m = Number(c.focus_max_per_subject);
@@ -7164,6 +7536,7 @@ export default function App() {
     setDetail(null);
     setDetailKbOpen(false);
     setAiSelAsk(null);
+    setHwPreview(null);
     setPracticeSets([]);
     setPracticeSetsLoaded(false);
     setActivePracticeSetId(null);
@@ -7596,7 +7969,10 @@ export default function App() {
     setDirSaving(true);
     setDirMsg('');
     try {
-      const payload = { image_dir: dirInput.trim() };
+      const payload = {
+        image_dir: dirInput.trim(),
+        homework_dir: homeworkDirInput.trim(),
+      };
       // 同时保存重点练超时阈值
       const timeoutVal = parseInt(focusTimeoutInput, 10);
       if (!isNaN(timeoutVal) && timeoutVal >= 1 && timeoutVal <= 720) {
@@ -7614,6 +7990,12 @@ export default function App() {
         .filter(Boolean);
       const result = await API.saveConfig(payload);
       setImageDir(dirInput.trim());
+      if (result.effective_homework_dir !== undefined) {
+        setEffectiveHomeworkDir(result.effective_homework_dir || '');
+      }
+      if (result.homework_dir !== undefined) {
+        setHomeworkDirInput(result.homework_dir || '');
+      }
       if (Array.isArray(result.blacklist_knowledges)) {
         setBlacklistInput(result.blacklist_knowledges.join('\n'));
       }
@@ -9010,6 +9392,11 @@ export default function App() {
               <Layers size={14} style={{ marginRight: 4, verticalAlign: -2 }} />
               题集 {practiceSets.length > 0 ? `(${practiceSets.length})` : ''}
             </button>
+            <button className={'tab-btn tab-homework' + (tab === 'homework' ? ' active' : '')} onClick={() => setTab('homework')}
+              title="初中老师视角 AI 整卷批改：上传/粘贴多页作业卷、逐题核查步骤、历史趋势分析与错题入库">
+              <ClipboardCheck size={14} style={{ marginRight: 4, verticalAlign: -2 }} />
+              改卷
+            </button>
             <button className={'tab-btn tab-focus' + (tab === 'focus' ? ' active' : '')} onClick={() => switchToFocus()}
               title={analyzing ? 'AI 分析进行中，结果将保留在扫描页，切换页面不会中断分析' : undefined}>
               <Target size={14} style={{ marginRight: 4, verticalAlign: -2 }} />
@@ -9105,6 +9492,15 @@ export default function App() {
                   placeholder="例如：C:\Users\me\Pictures\错题" />
                 <span style={{ fontSize: 11.5, color: 'var(--ink-soft)', marginTop: 3, display: 'block' }}>
                   程序将扫描该目录下所有图片（jpg / png / gif / webp / bmp）
+                </span>
+              </div>
+              <div className="field" style={{ marginBottom: 14 }}>
+                <label className="field-label">作业卷目录路径（可选，留空自动使用默认本地隔离目录）</label>
+                <input type="text" value={homeworkDirInput}
+                  onChange={(e) => setHomeworkDirInput(e.target.value)}
+                  placeholder="例如：C:\Users\me\Pictures\作业卷" />
+                <span style={{ fontSize: 11.5, color: 'var(--ink-soft)', marginTop: 3, display: 'block' }}>
+                  当前实际归档目录：{effectiveHomeworkDir || '默认 server/homework_papers/<学生库名>'}（自动按科目建子目录，与错题扫描目录完全隔离）
                 </span>
               </div>
               <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
@@ -10379,6 +10775,30 @@ export default function App() {
           />
         )}
 
+        {/* ============ HOMEWORK GRADING TAB ============ */}
+        {tab === 'homework' && (
+          <HomeworkGradingTab
+            key={`hw-${currentStudentId || 'default'}`}
+            API={API}
+            subjects={subjects.map((s) => (typeof s === 'string' ? s : s?.name)).filter(Boolean)}
+            activeSubject={activeSubject}
+            effectiveHomeworkDir={effectiveHomeworkDir}
+            imageDir={imageDir}
+            AiSummaryMarkdown={AiSummaryMarkdown}
+            onOpenPreviewImage={(url, alt, urls, idx) => {
+              setHwPreview({
+                urls: Array.isArray(urls) && urls.length > 0 ? urls : [url],
+                index: Math.max(0, Number(idx) || 0),
+                alt: alt || '作业卷原图',
+              });
+            }}
+            onGoConfig={() => setTab('config')}
+            onMistakeImported={(subj) => {
+              loadLibrary({ subject: subj || activeSubject });
+            }}
+          />
+        )}
+
         {/* ============ FOCUS PRACTICE TAB ============ */}
         {tab === 'focus' && (() => {
           return (
@@ -11453,6 +11873,20 @@ export default function App() {
         onCreateSet={handleCreatePracticeSet}
         imageUrl={API.imageUrl}
       />
+
+      {/* 作业卷原图悬浮预览（透明可穿透，靠左停靠） */}
+      {hwPreview && hwPreview.urls[hwPreview.index] && (
+        <ZoomableImagePreview
+          src={hwPreview.urls[hwPreview.index]}
+          alt={hwPreview.alt}
+          onClose={() => setHwPreview(null)}
+          images={hwPreview.urls}
+          index={hwPreview.index}
+          onNavigate={(i) => setHwPreview((prev) => (prev ? { ...prev, index: i } : null))}
+          floating={true}
+          initialAlign="left"
+        />
+      )}
 
       {/* AI 结果后台自动保存的轻量提示（toast） */}
       {autoSaveToast && (

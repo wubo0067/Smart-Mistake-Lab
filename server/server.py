@@ -9,10 +9,14 @@ Description: 主服务器入口，负责处理请求和响应。
 Copyright (c) 2026 by ${git_name_email}, All Rights Reserved.
 """
 
+import asyncio
 import os
 import json
 import base64
 import re
+import shutil
+import struct
+import weakref
 import argparse
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -41,7 +45,8 @@ from llm import (
     rerank_similar_problems,
 )
 import similar
-from path_resolver import is_path_within_directory, resolve_image_path
+from grading import grade_homework_pages, sanitize_grading_error
+from path_resolver import is_path_within_directory, resolve_image_path, to_db_image_path
 from tag_normalizer import normalize_tags_for_save
 
 
@@ -54,8 +59,8 @@ def _generate_solution_filename(original_path: str, index: int, ext: str) -> str
 async def lifespan(app: FastAPI):
     """应用生命周期管理（替代已弃用的 on_event）"""
     logger.info("Smart Mistake Lab Server 初始化本地数据库...")
-    db.init_students_db()
-    db.init_db(db.DB_PATH)  # 默认学生库
+    db_count = db.init_all_student_dbs()
+    logger.info(f"已初始化/校验 {db_count} 个学生数据库")
     image_dir = db.get_config_value("image_dir") or ""
     if image_dir:
         migrated = db.migrate_existing_paths_to_relative(image_dir)
@@ -400,6 +405,8 @@ def delete_student(student_id: int):
 def get_config():
     return {
         "image_dir": db.get_config_value("image_dir") or "",
+        "homework_dir": db.get_config_value("homework_dir") or "",
+        "effective_homework_dir": db.get_effective_homework_dir(),
         "focus_timeout_hours": db.get_focus_timeout_hours(),
         "focus_max_per_subject": db.get_focus_max_per_subject(),
         "sida_agent_host": db.get_global_config_value("sida_agent_host")
@@ -431,6 +438,29 @@ def update_config(data: dict):
         migrated = db.migrate_existing_paths_to_relative(data["image_dir"])
         if migrated:
             logger.info(f"配置更新后已迁移 {migrated} 条图片路径为相对路径")
+    migrated_hw = 0
+    if "homework_dir" in data:
+        old_hw_dir = db.get_effective_homework_dir()
+        hw_val = (data.get("homework_dir") or "").strip()
+        db.set_config_value("homework_dir", hw_val)
+        new_hw_dir = db.get_effective_homework_dir()
+        logger.info(f"作业卷目录已更新：{hw_val or '（恢复默认）'}")
+        if os.path.normcase(os.path.realpath(old_hw_dir)) != os.path.normcase(
+            os.path.realpath(new_hw_dir)
+        ):
+            db.record_homework_dir_history(old_hw_dir)
+        try:
+            src_roots = [
+                r
+                for r in db.get_homework_dir_candidates()
+                if os.path.normcase(os.path.realpath(r))
+                != os.path.normcase(os.path.realpath(new_hw_dir))
+            ]
+            migrated_hw = _migrate_homework_papers_to_dir(src_roots, new_hw_dir)
+            if migrated_hw:
+                logger.info(f"已自动迁移 {migrated_hw} 份作业卷文件至新目录：{new_hw_dir}")
+        except Exception as e:
+            logger.warning(f"[homework] 切换目录自动迁移部分文件失败：{e}")
     if "focus_timeout_hours" in data:
         val = data["focus_timeout_hours"]
         if val is not None and val != "":
@@ -507,7 +537,10 @@ def update_config(data: dict):
             BLACKLIST_CONFIG_KEY, json.dumps(items, ensure_ascii=False)
         )
         logger.info(f"AI 解题禁用知识点已更新：{len(items)} 条")
-    return get_config()
+    cfg = get_config()
+    if migrated_hw:
+        cfg["migrated_homework_papers"] = migrated_hw
+    return cfg
 
 
 # --- Scan ---
@@ -539,11 +572,15 @@ def scan_directory():
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"读取目录失败：{e}")
 
+    hw_dir = db.get_effective_homework_dir()
     for entry in entries:
         sub_path = os.path.join(image_dir, entry)
         if not os.path.isdir(sub_path):
             continue
         if entry.startswith("."):
+            continue
+        # 若作业卷归档目录设在错题图片目录内部，则跳过以免把整页作业卷误扫为未索引错题
+        if hw_dir and is_path_within_directory(sub_path, hw_dir, allow_root=True):
             continue
         subject = entry
         all_images = _scan_images_in_dir(sub_path, indexed_paths)
@@ -1290,6 +1327,447 @@ def api_unbind_problem_kb_session(
 ):
     removed = db.unbind_problem_kb_session(file_path, thread_id)
     return {"status": "ok", "removed": removed}
+
+
+# ============== 作业卷批改（初中老师多图联合批改） ==============
+
+_HW_ALLOWED_EXTS = ("png", "jpg", "jpeg", "webp")
+_HW_EXT_TO_MIME = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+}
+_HW_MAX_PAGES = 20
+_HW_MAX_IMAGE_BYTES = 15 * 1024 * 1024
+_HW_MAX_IMAGE_DIM = 10000
+_HW_PAPER_LOCKS: weakref.WeakValueDictionary[tuple[str, int], asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+def _get_homework_paper_lock(paper_id: int) -> asyncio.Lock:
+    key = (os.path.normcase(os.path.abspath(db.get_current_db_path())), int(paper_id))
+    lock = _HW_PAPER_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _HW_PAPER_LOCKS[key] = lock
+    return lock
+
+
+def _sanitize_hw_segment(text: str, fallback: str = "paper") -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", str(text or "").strip())
+    cleaned = re.sub(r"_+", "_", cleaned).strip(" ._")
+    return (cleaned[:36] or fallback)
+
+
+def _detect_image_format_and_size(img_bytes: bytes) -> tuple[str, int, int]:
+    """纯 Python 校验 PNG/JPEG/WebP magic bytes 并解析宽高（无需 Pillow）。"""
+    n = len(img_bytes)
+    if n < 12:
+        raise ValueError("图片内容过短或已损坏")
+
+    # PNG: 8-byte signature + IHDR chunk (width, height at offset 16..24)
+    if img_bytes[:8] == b"\x89PNG\r\n\x1a\n":
+        if n < 24 or img_bytes[12:16] != b"IHDR":
+            raise ValueError("PNG 图片头已损坏")
+        w, h = struct.unpack(">II", img_bytes[16:24])
+        if w <= 0 or h <= 0 or w > _HW_MAX_IMAGE_DIM or h > _HW_MAX_IMAGE_DIM:
+            raise ValueError(f"图片尺寸超出限制（{w}×{h}，最大 {_HW_MAX_IMAGE_DIM}px）")
+        return "png", w, h
+
+    # JPEG: SOI + scan segments to SOF0/1/2/3/5/6/7/9/10/11/13/14/15
+    if img_bytes[:3] == b"\xff\xd8\xff":
+        i = 2
+        sof_markers = {
+            0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+            0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF,
+        }
+        while i + 4 <= n:
+            if img_bytes[i] != 0xFF:
+                i += 1
+                continue
+            while i < n and img_bytes[i] == 0xFF:
+                i += 1
+            if i >= n:
+                break
+            marker = img_bytes[i]
+            i += 1
+            if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+                continue
+            if i + 2 > n:
+                break
+            seg_len = struct.unpack(">H", img_bytes[i : i + 2])[0]
+            if seg_len < 2 or i + seg_len > n:
+                break
+            if marker in sof_markers:
+                if i + 7 > n:
+                    raise ValueError("JPEG 图片头已损坏")
+                h, w = struct.unpack(">HH", img_bytes[i + 3 : i + 7])
+                if w <= 0 or h <= 0 or w > _HW_MAX_IMAGE_DIM or h > _HW_MAX_IMAGE_DIM:
+                    raise ValueError(f"图片尺寸超出限制（{w}×{h}，最大 {_HW_MAX_IMAGE_DIM}px）")
+                return "jpg", w, h
+            i += seg_len
+        raise ValueError("无法识别 JPEG 图片尺寸，可能文件已损坏")
+
+    # WebP: RIFF....WEBP + VP8 / VP8L / VP8X
+    if n >= 30 and img_bytes[:4] == b"RIFF" and img_bytes[8:12] == b"WEBP":
+        chunk = img_bytes[12:16]
+        if chunk == b"VP8X" and n >= 30:
+            w = 1 + int.from_bytes(img_bytes[24:27], "little")
+            h = 1 + int.from_bytes(img_bytes[27:30], "little")
+        elif chunk == b"VP8L" and n >= 25 and img_bytes[20] == 0x2F:
+            bits = struct.unpack("<I", img_bytes[21:25])[0]
+            w = (bits & 0x3FFF) + 1
+            h = ((bits >> 14) & 0x3FFF) + 1
+        elif chunk == b"VP8 " and n >= 30 and img_bytes[23:26] == b"\x9d\x01\x2a":
+            w = struct.unpack("<H", img_bytes[26:28])[0] & 0x3FFF
+            h = struct.unpack("<H", img_bytes[28:30])[0] & 0x3FFF
+        else:
+            raise ValueError("不支持或已损坏的 WebP 图片")
+        if w <= 0 or h <= 0 or w > _HW_MAX_IMAGE_DIM or h > _HW_MAX_IMAGE_DIM:
+            raise ValueError(f"图片尺寸超出限制（{w}×{h}，最大 {_HW_MAX_IMAGE_DIM}px）")
+        return "webp", w, h
+
+    raise ValueError("不支持的图片格式，请上传有效的 PNG / JPG / WebP 图片")
+
+
+def _decode_data_url_image(data_url: str, default_ext: str = "png") -> tuple[bytes, str]:
+    raw = str(data_url or "").strip()
+    if not raw:
+        raise ValueError("图片数据为空")
+    m = re.match(r"^data:image/([a-zA-Z0-9+.-]+);base64,(.+)$", raw, flags=re.DOTALL)
+    if m:
+        b64_part = m.group(2)
+    else:
+        b64_part = raw
+    compact_b64 = re.sub(r"\s+", "", b64_part)
+    # 预先估算解码后大小，避免超大载荷占用内存
+    if len(compact_b64) > ((_HW_MAX_IMAGE_BYTES * 4) // 3) + 16:
+        raise ValueError(f"单张图片超过大小限制（最大 {_HW_MAX_IMAGE_BYTES // (1024 * 1024)} MB）")
+    try:
+        img_bytes = base64.b64decode(compact_b64, validate=True)
+    except Exception as e:
+        raise ValueError(f"图片 Base64 编码无效：{e}")
+    if not img_bytes:
+        raise ValueError("图片内容为空")
+    if len(img_bytes) > _HW_MAX_IMAGE_BYTES:
+        raise ValueError(f"单张图片超过大小限制（最大 {_HW_MAX_IMAGE_BYTES // (1024 * 1024)} MB）")
+    real_ext, _w, _h = _detect_image_format_and_size(img_bytes)
+    return img_bytes, real_ext
+
+
+def _resolve_homework_file(rel_path: str) -> str | None:
+    """解析作业卷图片路径：优先当前目录，找不到时兜底回查默认隔离目录与历史目录。"""
+    rel = (rel_path or "").strip().replace("\\", "/")
+    if not rel:
+        return None
+    primary_dir = db.get_effective_homework_dir()
+    primary_candidate = os.path.normpath(os.path.join(primary_dir, rel))
+    if not is_path_within_directory(primary_candidate, primary_dir, allow_root=False):
+        raise HTTPException(status_code=403, detail="禁止访问作业卷目录外的路径")
+
+    for root in db.get_homework_dir_candidates():
+        candidate = os.path.normpath(os.path.join(root, rel))
+        if is_path_within_directory(candidate, root, allow_root=False) and os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _migrate_homework_papers_to_dir(src_roots: list[str], dst_root: str) -> int:
+    """将已保存的作业卷文件夹从旧目录安全复制到新目录（兼容跨盘符，不删源避免数据丢失）。"""
+    folders = db.list_homework_paper_folders()
+    if not folders or not src_roots:
+        return 0
+    os.makedirs(dst_root, exist_ok=True)
+    migrated = 0
+    for folder_rel in folders:
+        rel_clean = folder_rel.replace("\\", "/")
+        dst_abs = os.path.normpath(os.path.join(dst_root, rel_clean))
+        if not is_path_within_directory(dst_abs, dst_root, allow_root=False):
+            continue
+        if os.path.isdir(dst_abs) and any(os.scandir(dst_abs)):
+            continue
+        for src_root in src_roots:
+            src_abs = os.path.normpath(os.path.join(src_root, rel_clean))
+            if not is_path_within_directory(src_abs, src_root, allow_root=False):
+                continue
+            if os.path.isdir(src_abs):
+                os.makedirs(os.path.dirname(dst_abs), exist_ok=True)
+                shutil.copytree(src_abs, dst_abs, dirs_exist_ok=True)
+                migrated += 1
+                break
+    return migrated
+
+
+@app.get("/api/homework-image")
+def get_homework_image(path: str = Query(..., description="作业卷图片相对路径")):
+    full_path = _resolve_homework_file(path)
+    check_name = full_path or (path or "").strip()
+    ext = os.path.splitext(check_name)[1].lstrip(".").lower()
+    if ext not in _HW_EXT_TO_MIME:
+        raise HTTPException(status_code=403, detail="仅允许访问 PNG / JPG / WebP 图片文件")
+    if not full_path:
+        logger.warning(
+            f"[homework-image] 未找到图片 rel={path!r}, candidates={db.get_homework_dir_candidates()}"
+        )
+        raise HTTPException(status_code=404, detail="作业卷图片不存在")
+    return FileResponse(full_path, media_type=_HW_EXT_TO_MIME[ext])
+
+
+@app.get("/api/homework/papers")
+def api_list_homework_papers(subject: str = "", q: str = ""):
+    return {"papers": db.list_homework_papers(subject=subject, query=q)}
+
+
+@app.get("/api/homework/analytics")
+def api_homework_analytics(subject: str = ""):
+    return db.get_homework_analytics(subject=subject)
+
+
+def _save_homework_pages_sync(
+    pages_input: list,
+    folder_abs: str,
+    folder_rel: str,
+) -> tuple[list[dict], list[dict]]:
+    os.makedirs(folder_abs, exist_ok=True)
+    saved_pages_db: list[dict] = []
+    page_files_for_ai: list[dict] = []
+    for idx, item in enumerate(pages_input, start=1):
+        data_url = item.get("data_url") if isinstance(item, dict) else ""
+        orig_name = item.get("file_name") if isinstance(item, dict) else f"page_{idx:02d}.png"
+        img_bytes, ext = _decode_data_url_image(data_url, "png")
+        fname = f"page_{idx:02d}.{ext}"
+        abs_path = os.path.join(folder_abs, fname)
+        with open(abs_path, "wb") as f:
+            f.write(img_bytes)
+        rel_path = f"{folder_rel}/{fname}"
+        saved_pages_db.append(
+            {
+                "page_index": idx,
+                "file_path": rel_path,
+                "file_name": orig_name or fname,
+            }
+        )
+        page_files_for_ai.append({"page_index": idx, "abs_path": abs_path})
+    return saved_pages_db, page_files_for_ai
+
+
+@app.post("/api/homework/papers")
+async def api_create_and_grade_homework(data: dict):
+    subject = (data.get("subject") or "数学").strip()
+    title = (data.get("title") or "").strip() or f"{subject}作业卷 · {datetime.now().strftime('%m-%d')}"
+    pages_input = data.get("pages") or []
+    if not isinstance(pages_input, list) or len(pages_input) == 0:
+        raise HTTPException(status_code=400, detail="请至少上传或粘贴 1 张作业卷图片")
+    if len(pages_input) > _HW_MAX_PAGES:
+        raise HTTPException(status_code=400, detail=f"单份作业卷最多支持 {_HW_MAX_PAGES} 页图片")
+
+    hw_dir = db.get_effective_homework_dir()
+    os.makedirs(hw_dir, exist_ok=True)
+
+    # 先创建主记录获取 paper_id，便于整卷目录命名唯一且按科目分层
+    paper = db.create_homework_paper(title=title, subject=subject)
+    paper_id = paper["id"]
+    safe_subj = _sanitize_hw_segment(subject, "数学")
+    safe_title = _sanitize_hw_segment(title, f"paper_{paper_id}")
+    folder_name = f"{datetime.now().strftime('%Y%m%d')}_{paper_id}_{safe_title}"
+    folder_rel = f"{safe_subj}/{folder_name}"
+    folder_abs = os.path.join(hw_dir, safe_subj, folder_name)
+
+    try:
+        saved_pages_db, page_files_for_ai = await asyncio.to_thread(
+            _save_homework_pages_sync, pages_input, folder_abs, folder_rel
+        )
+        db.update_homework_paper_pages_and_folder(paper_id, folder_rel, saved_pages_db)
+    except ValueError as e:
+        try:
+            db.delete_homework_paper(paper_id)
+        except Exception:
+            pass
+        shutil.rmtree(folder_abs, ignore_errors=True)
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"[homework] 保存作业卷图片失败 paper_id={paper_id}：{e}", exc_info=True)
+        try:
+            db.delete_homework_paper(paper_id)
+        except Exception:
+            pass
+        shutil.rmtree(folder_abs, ignore_errors=True)
+        raise HTTPException(status_code=500, detail="保存作业卷图片失败，请检查磁盘空间与目录权限")
+
+    lock = _get_homework_paper_lock(paper_id)
+    async with lock:
+        try:
+            result = await grade_homework_pages(page_files_for_ai, subject=subject)
+            detail = db.save_homework_grading_result(
+                paper_id=paper_id,
+                questions=result["questions"],
+                teacher_comment=result["teacher_comment"],
+                weak_points=result["weak_points"],
+            )
+            return {"paper": detail}
+        except Exception as e:
+            logger.error(f"[homework] AI 批改失败 paper_id={paper_id}：{e}", exc_info=True)
+            safe_err = sanitize_grading_error(e)
+            detail = db.mark_homework_paper_error(paper_id, safe_err)
+            return {"paper": detail, "error": safe_err}
+
+
+@app.get("/api/homework/papers/{paper_id}")
+def api_get_homework_paper(paper_id: int):
+    detail = db.get_homework_paper_detail(paper_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="作业卷不存在")
+    return {"paper": detail}
+
+
+@app.post("/api/homework/papers/{paper_id}/regrade")
+async def api_regrade_homework_paper(paper_id: int):
+    detail = db.get_homework_paper_detail(paper_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="作业卷不存在")
+    page_files = []
+    for pg in detail.get("pages") or []:
+        abs_path = _resolve_homework_file(pg["file_path"])
+        if not abs_path:
+            raise HTTPException(status_code=404, detail=f"找不到第 {pg['page_index']} 页原图文件")
+        page_files.append({"page_index": pg["page_index"], "abs_path": abs_path})
+
+    lock = _get_homework_paper_lock(paper_id)
+    if lock.locked():
+        raise HTTPException(status_code=409, detail="该作业卷正在批改中，请稍候")
+
+    async with lock:
+        try:
+            result = await grade_homework_pages(page_files, subject=detail["subject"])
+            updated = db.save_homework_grading_result(
+                paper_id=paper_id,
+                questions=result["questions"],
+                teacher_comment=result["teacher_comment"],
+                weak_points=result["weak_points"],
+            )
+            return {"paper": updated}
+        except Exception as e:
+            logger.error(f"[homework] 重新批改失败 paper_id={paper_id}：{e}", exc_info=True)
+            safe_err = sanitize_grading_error(e)
+            updated = db.mark_homework_paper_error(paper_id, safe_err)
+            return {"paper": updated, "error": safe_err}
+
+
+@app.put("/api/homework/papers/{paper_id}/questions/{question_id}")
+def api_update_homework_question(paper_id: int, question_id: int, data: dict):
+    try:
+        updated = db.update_homework_question(
+            paper_id=paper_id,
+            question_id=question_id,
+            manual_verdict=data.get("manual_verdict") if "manual_verdict" in data else None,
+            teacher_note=data.get("teacher_note") if "teacher_note" in data else None,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if updated is None:
+        raise HTTPException(status_code=404, detail="作业卷或题目不存在")
+    return {"paper": updated}
+
+
+@app.post("/api/homework/papers/{paper_id}/questions/{question_id}/import-mistake")
+def api_import_homework_question_to_mistake(paper_id: int, question_id: int, data: dict):
+    detail = db.get_homework_paper_detail(paper_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="作业卷不存在")
+    target_q = next((q for q in detail.get("questions") or [] if q["id"] == question_id), None)
+    if target_q is None:
+        raise HTTPException(status_code=404, detail="题目不存在")
+
+    # 幂等保护：若已导入且错题记录存在，直接返回既有结果避免重复文件与重复记录
+    existing_imp = (target_q.get("imported_file_path") or "").strip()
+    if existing_imp and not data.get("force") and db.has_indexed_image(existing_imp):
+        return {"paper": detail, "imported_file_path": existing_imp, "already_imported": True}
+
+    image_dir = (db.get_config_value("image_dir") or "").strip()
+    if not image_dir:
+        raise HTTPException(status_code=400, detail="请先在「配置&统计」中设置错题图片目录")
+
+    subject = detail.get("subject") or "数学"
+    cropped_data = (data.get("cropped_image_data") or "").strip()
+    if cropped_data:
+        try:
+            img_bytes, ext = _decode_data_url_image(cropped_data, "png")
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    else:
+        pg = next((p for p in detail.get("pages") or [] if p["page_index"] == target_q["page_index"]), None)
+        if not pg:
+            raise HTTPException(status_code=404, detail="找不到该题对应的原卷页图")
+        src_abs = _resolve_homework_file(pg["file_path"])
+        if not src_abs:
+            raise HTTPException(status_code=404, detail="原卷页图文件不存在")
+        ext = os.path.splitext(src_abs)[1].lstrip(".").lower()
+        if ext not in _HW_EXT_TO_MIME:
+            raise HTTPException(status_code=400, detail="原卷图片格式不受支持")
+        with open(src_abs, "rb") as f:
+            img_bytes = f.read()
+
+    safe_subj = _sanitize_hw_segment(subject, "数学")
+    subj_dir = os.path.join(image_dir, safe_subj)
+    os.makedirs(subj_dir, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fname = f"hw_{paper_id}_q{question_id}_{ts}.{ext}"
+    dst_abs = os.path.join(subj_dir, fname)
+    with open(dst_abs, "wb") as f:
+        f.write(img_bytes)
+
+    rel_path = to_db_image_path(dst_abs, image_dir).replace("\\", "/")
+    title = (data.get("title") or "").strip() or f"{detail['title']} 第{target_q['question_no']}题"
+    content = (data.get("content") or target_q.get("stem_excerpt") or "").strip()
+    summary = (data.get("summary") or "").strip()
+    raw_tags = data.get("tags") if isinstance(data.get("tags"), list) else (target_q.get("knowledge_points") or [])
+    norm_tags = _normalize_subject_tags(raw_tags, subject)
+
+    try:
+        updated = db.import_homework_question_to_mistake_atomic(
+            paper_id=paper_id,
+            question_id=question_id,
+            file_path=dst_abs,
+            rel_path=rel_path,
+            title=title,
+            summary=summary,
+            content=content,
+            tags=norm_tags,
+            notes=target_q.get("teacher_note") or "",
+            mastery="unfamiliar",
+            practice_count=0,
+            subject=subject,
+            difficulty=3,
+        )
+    except Exception:
+        try:
+            if os.path.isfile(dst_abs):
+                os.remove(dst_abs)
+        except OSError:
+            pass
+        raise
+    if updated is None:
+        try:
+            if os.path.isfile(dst_abs):
+                os.remove(dst_abs)
+        except OSError:
+            pass
+        raise HTTPException(status_code=404, detail="题目不存在")
+    return {"paper": updated, "imported_file_path": rel_path}
+
+
+@app.delete("/api/homework/papers/{paper_id}")
+def api_delete_homework_paper(paper_id: int, delete_files: bool = False):
+    deleted = db.delete_homework_paper(paper_id)
+    if deleted is None:
+        raise HTTPException(status_code=404, detail="作业卷不存在")
+    if delete_files and deleted.get("folder_rel_path"):
+        rel_folder = deleted["folder_rel_path"].replace("\\", "/")
+        for root in db.get_homework_dir_candidates():
+            folder_abs = os.path.normpath(os.path.join(root, rel_folder))
+            if is_path_within_directory(folder_abs, root, allow_root=False) and os.path.isdir(folder_abs):
+                shutil.rmtree(folder_abs, ignore_errors=True)
+    return {"status": "ok"}
 
 
 @app.post("/api/solution-image")

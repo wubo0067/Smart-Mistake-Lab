@@ -22,6 +22,7 @@ https://github.com/user-attachments/assets/1de530cd-a875-4edb-957f-4757d01ee6d7
 - 💾 **本地存储** — 错题元数据保存在 SQLite，题目及解答图片保留在图片目录
 - 📚 **学科知识库问答** — 对接 [sida-agent](https://github.com/wubo0067/sida-agent)，支持教材问答、页码溯源和原图查看（详见[「知识库对接」](#-知识库对接sida-agent)）；错题可绑定知识库会话，支持可拖动缩放的浮动对话窗口
 - 🗂️ **题集组题与多轮训练** — 智能快组或手动组题，逐题训练（计时、剧透遮罩、二刷巩固），支持打印练习卷（详见[「题集与训练」](#-题集与训练)）
+- 📝 **作业卷 AI 整卷批改** — 上传或粘贴多页作业卷照片，AI 以初中老师视角逐题判定、逐步核查并给出扣分点与满分示范；支持人工改判、重批保留人工成果、薄弱点趋势分析与一键收入错题库（详见[「作业卷 AI 批改」](#-作业卷-ai-批改)）
 
 ## 功能概览
 
@@ -113,6 +114,22 @@ https://github.com/user-attachments/assets/1de530cd-a875-4edb-957f-4757d01ee6d7
 - **📎 附带本题背景** — 开启「附带本题背景」后，**新对话的首轮**会自动把当前错题的学科、标签与题干摘要附在消息中，让回答更贴合本题；也可关闭以纯查教材概念
 - **✨ 训练页问知识库** — 题集训练页新增「问知识库」入口，与思路提示、AI 解析并列按需展开，与剧透遮罩互不冲突
 
+### 📝 作业卷 AI 批改
+
+把整份作业卷（多页照片）交给 AI 以**初中一线阅卷老师**的视角统一批改，产出逐题判定、逐步核查、扣分点与满分示范，并可直接把错题框选收入错题库。
+
+- **📤 多页上传与粘贴** — 支持拖拽/选择文件与 **Ctrl+V 连续粘贴**截图，单卷最多 20 页；上传前自动压缩（长边 ≤ 2200px）并可逐页 90° 旋转纠正方向
+- **👩‍🏫 整卷联合批改** — 复用「图片识别」视觉模型配置，按页分批送检并把上一批末尾题目作为上下文，避免跨页大题断裂或题号重复；整卷题号自动去重（跨页重号追加「第X页」标注）
+- **✅ 四态判定** — 每题判定为 `correct` / `partial` / `wrong` / `blank`，区分选择题 / 填空题 / 解答题；解答题**逐行核查步骤**（`step_checks`），列出全部扣分点（`deduction_points`）并给出规范满分示范（`model_solution`）
+- **💬 整卷评语** — 老师口吻的三段式评语（亮点肯定 / 核心失分点 / 提分建议），多批合并时按页码区间分段
+- **🖼️ 双栏对照复核** — 详情页左侧原图（可旋转、可切换「本页 / 整卷」范围、按题型或只看错题筛选），右侧逐题卡片；点击题目自动定位到对应页
+- **✍️ 人工改判与备注** — 任意题可人工改判（correct / partial / wrong / blank）并写老师备注，正确率即时重算（半对按 0.5 计分）
+- **🔁 重批保留人工成果** — 「重新批改」时保留已有人工判定、老师备注与「已入错题库」标记，即使 AI 输出的题号被去重重排也不会丢失
+- **✂️ 框选裁图入库** — 在原图上拖框裁剪错题区域（或直接用整页），一键收入错题库；重复导入自动幂等提示
+- **📊 历史趋势与薄弱点** — 统计试卷数、总题数、按题数加权的综合正确率与卷均正确率、历次正确率趋势（点击柱子回看该卷）、题型得分对比与高频薄弱知识点 Top 12
+- **🗂️ 独立归档** — 作业卷原图归档到独立目录（默认 `server/homework_papers/<学生库名>/<科目>/`，可在配置页自定义），与错题扫描目录完全隔离；删除试卷时可选择是否连同图片一起删除
+- **🔒 安全与限流** — 图片按 PNG / JPEG / WebP magic bytes 校验（拒绝伪造扩展名与非白名单格式），限制 20 页 / 单图 15MB / 边长 10000px；路径访问做 realpath 归一化校验防止目录穿越；同一试卷并发批改返回 409
+
 ## 📚 知识库对接（sida-agent）
 
 除了管理「学生自己拍下来的错题」，本应用还内置了一个**学科知识库**页签，对接独立的
@@ -191,6 +208,7 @@ sida-agent 把初中**物理 / 化学 / 数学**教材 / 讲义 PDF 用视觉大
 graph TD
     subgraph Frontend[前端层 - React & Vite]
         UI[UI 组件: mistake-notebook.jsx]
+        HWUI[作业卷批改: HomeworkGradingTab / HomeworkCropImportModal]
         State[状态管理: React Hooks]
     end
 
@@ -203,6 +221,7 @@ graph TD
     subgraph Business_Logic[业务逻辑层 - Python]
         DB_Layer[数据持久化: db.py]
         LLM_Logic[AI 交互逻辑: llm.py]
+        Grade_Logic[作业卷批改: grading.py]
         Sim_Logic[相似度检索: similar.py]
         Path_Logic[路径安全处理: path_resolver.py]
     end
@@ -212,6 +231,7 @@ graph TD
         GlobalCfg[(全局配置: global_config)]
         StudentDB[(学生专属库: data_s*.db)]
         Images[题目图片资源库]
+        HWImages[作业卷原图归档: homework_papers/]
     end
 
     subgraph External_Services[外部服务]
@@ -220,25 +240,29 @@ graph TD
     end
 
     UI <-->|HTTP/JSON| API
+    HWUI <-->|HTTP/JSON| API
     API --> Middleware
     Middleware --> DB_Layer
     API --> Proxy
     API --> LLM_Logic
+    API --> Grade_Logic
     API --> Sim_Logic
     API --> Path_Logic
+    Grade_Logic --> LLM_Logic
     DB_Layer --> RegDB
     DB_Layer --> GlobalCfg
     DB_Layer --> StudentDB
     Path_Logic --> Images
+    Path_Logic --> HWImages
     LLM_Logic <-->|HTTP/JSON| LLM_API
     Proxy <-->|HTTP/JSON| SidaAgent
 ```
 
 - **学科目录**：图片目录下的**一级子目录**自动识别为学科名，AI 分析时使用对应学科的知识点列表
 - **后端 API 层**：FastAPI 路由处理请求；学生上下文中间件将数据请求路由到当前学生的独立数据库；知识库代理通过 HTTP/JSON 转发到 sida-agent
-- **业务逻辑层**：`db.py` 管理持久化，`llm.py` 管理 AI 调用与学科专用 Prompt，`similar.py` 执行相似题检索，`path_resolver.py` 处理图片路径
+- **业务逻辑层**：`db.py` 管理持久化，`llm.py` 管理 AI 调用与学科专用 Prompt，`grading.py` 负责作业卷多页联合批改（Prompt 构建、分批送检、响应解析、题号去重、错误脱敏），`similar.py` 执行相似题检索，`path_resolver.py` 处理图片路径
 - **外部服务**：**重要的学科知识库由 sida-agent 提供**，后端知识库代理通过 HTTP/JSON 连接 sida-agent，为学生提供教材知识问答、知识检索、页码溯源和教材原图查看；此外，`llm.py` 调用 OpenAI、Anthropic、DeepSeek、Ollama 等 LLM API，负责错题分析等 AI 能力
-- **数据存储层**：`students.db` 保存学生注册表和全局配置，`data_s*.db` 按学生隔离错题数据，图片资源保留在配置的图片目录
+- **数据存储层**：`students.db` 保存学生注册表和全局配置，`data_s*.db` 按学生隔离错题数据，图片资源保留在配置的图片目录；作业卷原图单独归档到 `server/homework_papers/`（可配置），与错题扫描目录隔离
 - **前端**：只负责界面展示与用户交互，不含任何 AI 或 API Key 逻辑
 - **Vite 代理**：将 `/api` 请求转发到后端（开发环境免跨域）
 - **多学生路由**：`students.db` 只存学生名单；每个请求由中间件按 `X-Student-Id` 头（或 `?sid=` 参数）路由到对应学生的 SQLite 库，并发请求互不串库
@@ -251,6 +275,7 @@ graph TD
 | 图标库   | Lucide React                                                  |
 | 后端    | Python FastAPI + Uvicorn                                      |
 | AI 交互 | Python httpx（`server/llm.py`）                                 |
+| 作业卷批改 | Python httpx（`server/grading.py`，复用视觉模型配置与三协议适配）  |
 | 日志    | Python logging + RotatingFileHandler（`server/log.py`）         |
 | 数据库   | SQLite（通过 Python sqlite3）                                     |
 | AI 接口 | 支持图片输入的 OpenAI Chat Completions / Anthropic Messages / Ollama（含 Atomic Chat、LM Studio 等本地 OpenAI 兼容服务） |
@@ -476,6 +501,15 @@ C:\Users\me\Pictures\错题\
 
 > 深层子目录（如 `数学/01-三角形/`）不会产生独立学科，其图片归到一级子目录对应的学科。
 
+### 作业卷目录配置（作业卷批改）
+
+在 **配置** 页面还可以设置 **作业卷目录路径**（留空则自动使用默认隔离目录 `server/homework_papers/<学生库名>/`）。
+
+- 作业卷原图按 `<作业卷目录>/<科目>/<日期_paperId_标题>/` 归档，**与错题扫描目录完全隔离**，不会被「扫描」页面当作错题图片索引
+- 该配置同样**按学生独立保存**，不同学生可指向各自的作业卷文件夹
+- 切换目录后，历史作业卷仍会尝试从旧目录及历史目录记录中定位原图
+- `server/homework_papers/` 已加入 `.gitignore`，上传的学生作业照片不会被误提交到仓库
+
 ### AI 配置（.env）
 
 AI 参数由后端服务统一管理，通过 `Smart-Mistake-Lab/` 根目录下的 `.env` 文件配置（后端启动时会自动加载，见 `server/server.py`）。系统使用**两套独立配置**，分别用于不同的 AI 任务：
@@ -497,6 +531,8 @@ PROBLEM_API_KEY=sk-your-problem-analysis-api-key
 ```
 
 > 所有 LLM 配置（URL / 模型名 / API Key）仅存于 `.env`，不会暴露到浏览器端，也不会写入数据库。修改后需重启后端服务（重新运行启动脚本，或手动执行 `uv run python server.py`）。
+
+> 📝 **作业卷批改复用「图片题目提取」这组视觉模型配置**（`IMAGE_ANALYSIS_*`），无需额外配置；批改时会自动把超时提升到至少 180 秒、输出上限提升到至少 6144 token，以容纳整卷 JSON 输出。
 
 #### 配置项说明
 
@@ -627,13 +663,16 @@ Smart-Mistake-Lab/
 │   ├── components/
 │   │   ├── PracticeSetsTab.jsx   # 题集页签（题集管理、训练、智能快组弹窗）
 │   │   ├── PracticePrintSheet.jsx # 题集打印练习卷
-│   │   └── ProblemKbChat.jsx     # 错题浮动知识库对话窗口
-│   └── utils/                  # 前端工具函数（题集逻辑、知识库上下文构建等，含单测）
+│   │   ├── ProblemKbChat.jsx     # 错题浮动知识库对话窗口
+│   │   ├── HomeworkGradingTab.jsx    # 作业卷 AI 批改页签（上传、批改、双栏复核、趋势分析）
+│   │   └── HomeworkCropImportModal.jsx # 作业卷框选裁图收入错题库弹窗
+│   └── utils/                  # 前端工具函数（题集逻辑、知识库上下文构建、作业卷批改辅助等，含单测）
 └── server/
     ├── pyproject.toml           # 项目配置与依赖（uv 管理）
     ├── server.py               # FastAPI 后端服务入口（REST API + 图片服务）
     ├── db.py                   # SQLite 数据库操作层（CRUD + 迁移 + 学科查询）
     ├── llm.py                  # AI 交互模块（学科 Prompt 管理、API 调用、响应解析）
+    ├── grading.py              # 作业卷 AI 批改引擎（多页 Prompt、分批送检、题号去重、错误脱敏）
     ├── log.py                  # 日志模块（控制台 + 轮转文件输出）
     ├── similar.py              # 相似题本地检索与匹配
     ├── path_resolver.py        # 图片路径解析
@@ -643,6 +682,7 @@ Smart-Mistake-Lab/
   server/data.db                # 默认学生的 SQLite 数据库
   server/students.db            # 学生注册表及全局配置
   server/data_s<id>.db           # 其他学生的专属数据库
+  server/homework_papers/       # 作业卷原图归档目录（已 gitignore，可配置到别处）
   logs/server.log               # 服务端日志（单文件 10MB，保留 5 个备份）
 ```
 
@@ -651,8 +691,8 @@ Smart-Mistake-Lab/
 | 方法     | 路径                            | 说明                                                      |
 | ------ | ----------------------------- | ------------------------------------------------------- |
 | GET    | `/api/health`                 | 健康检查                                                    |
-| GET    | `/api/config`                 | 获取配置（图片目录、重点练超时阈值、知识库会话每批条数 `chat_session_page_size`）  |
-| PUT    | `/api/config`                 | 保存配置（图片目录、重点练超时阈值、知识库会话每批条数 `chat_session_page_size`，默认 20、最大 200） |
+| GET    | `/api/config`                 | 获取配置（图片目录、作业卷目录、重点练超时阈值、知识库会话每批条数 `chat_session_page_size`）  |
+| PUT    | `/api/config`                 | 保存配置（图片目录、作业卷目录、重点练超时阈值、知识库会话每批条数 `chat_session_page_size`，默认 20、最大 200） |
 | GET    | `/api/ai-config`              | 获取 AI 配置状态（仅展示 .env 中两套配置的 URL/模型/是否已设置 Key，不返回 Key 原文） |
 | PUT    | `/api/ai-config`              | 已废弃：LLM 配置仅由 .env 管理，写请求不再生效                            |
 | GET    | `/api/scan`                   | 扫描图片目录，按学科分组返回已索引/未索引文件列表（含 `subject_order`）            |
@@ -698,6 +738,15 @@ Smart-Mistake-Lab/
 | GET    | `/api/problem-kb-sessions`    | 列出某错题关联的知识库会话（参数：`file_path`）                     |
 | POST   | `/api/problem-kb-sessions`    | 关联错题与知识库会话（参数：`file_path` / `thread_id` / `title`） |
 | DELETE | `/api/problem-kb-sessions`    | 解除关联（参数：`file_path` / `thread_id`）                 |
+| GET    | `/api/homework-image`         | 提供作业卷原图访问服务（参数：`path`，扩展名白名单 png/jpg/webp，可附 `sid`） |
+| GET    | `/api/homework/papers`        | 作业卷列表（参数：`subject` / `q`）                        |
+| GET    | `/api/homework/analytics`     | 作业卷历史分析（参数：`subject`）：试卷数、总题数、加权正确率、卷均正确率、趋势、题型统计、薄弱点 Top 12 |
+| POST   | `/api/homework/papers`        | 创建作业卷并立即 AI 批改（参数：`subject` / `title` / `pages[].data_url` / `pages[].file_name`；最多 20 页） |
+| GET    | `/api/homework/papers/{paper_id}` | 作业卷详情（含页面与逐题批改结果）                       |
+| POST   | `/api/homework/papers/{paper_id}/regrade` | 重新批改（保留人工判定/备注/已入库标记；并发时返回 409） |
+| PUT    | `/api/homework/papers/{paper_id}/questions/{question_id}` | 人工改判 / 老师备注（`manual_verdict` / `teacher_note`），自动重算正确率 |
+| POST   | `/api/homework/papers/{paper_id}/questions/{question_id}/import-mistake` | 框选裁图收入错题库（`force=true` 强制重新导入；已导入时返回 `already_imported`） |
+| DELETE | `/api/homework/papers/{paper_id}` | 删除作业卷（`delete_files=true` 时连同原图一起删除）    |
 
 > 👥 **多学生请求头**：除 `/api/students` 外，所有数据类接口都按请求头 `X-Student-Id` 路由到对应学生的库；`<img>` 等无法带头的场景可用 `?sid=` 查询参数。未携带时回退到第一个学生（默认库）。
 
@@ -782,6 +831,19 @@ Smart-Mistake-Lab/
 3. 开启 **附带本题背景** 后，新对话的首轮会自动携带当前错题的学科、标签与题干摘要（可在顶部开关切换）
 4. 新发起的会话会自动关联到当前错题；下次打开同一错题，可在顶部会话下拉框的「本题关联会话」中直接继续对话
 
+### 📝 作业卷批改使用
+
+1. 顶部切换到 **作业卷批改** 页签，在「新建批改」视图选择学科、填写标题（留空自动按科目+日期生成）
+2. 拖拽/选择图片文件，或在页面任意位置 **Ctrl+V 连续粘贴**截图（单卷最多 20 页）；方向不对的页可用旋转按钮逐页 90° 纠正
+3. 点击 **开始批改**，AI 会按页分批识别并整卷统一批改；批改失败时原卷仍会保存，可稍后点 **重新批改**
+4. 批改完成后进入双栏对照视图：左侧原图（可旋转、切换「本页 / 整卷」范围、按题型或只看错题筛选），右侧逐题卡片；点击题目会自动跳到对应页
+5. 逐题查看判定、扣分点、步骤核查、错因分析与满分示范；不同意 AI 判定的题可直接 **人工改判** 并写老师备注，正确率即时重算
+6. 点击 **重新批改** 可用新模型输出覆盖结果——已有人工判定、备注与「已入错题库」标记会被保留
+7. 对典型错题点击 **收入错题库**，在原图上拖框裁剪（或直接用整页）后确认；已导入过的题会提示无需重复收入
+8. 点击工具栏的 **趋势分析** 查看历次作业正确率趋势（点击柱子可回看该卷）、题型得分对比与高频薄弱知识点 Top 12
+
+> 💡 作业卷原图默认归档到 `server/homework_papers/<学生库名>/<科目>/`，可在 **配置** 页自定义目录；删除作业卷时可选择是否一并删除原图。
+
 ### 日常使用
 
 1. 按学科将新错题图片放入配置的图片目录下的对应子目录（如 `数学/`、`物理/`）
@@ -807,6 +869,8 @@ Smart-Mistake-Lab/
 - **扫描后自动跳转**：在扫描页面完成分析并保存索引后，切换到错题库页面会自动定位到该学科
 - **状态持久化**：当前所处的学科页签和筛选状态保存在浏览器 localStorage 中，刷新页面不会丢失
 - **切学科清标签**：切换学科页签时会自动清空已选的知识点标签，避免跨学科筛选混淆
+- **作业卷拍照技巧**：整页拍摄、保持纸面平整、避免阴影与反光；字迹模糊处 AI 会如实标注「难以辨认」而不是瞎猜
+- **大卷分批**：超过 4 页会自动分批送检，上一批末尾题目会作为上下文传入，避免跨页大题被拆断或题号重复
 
 ## ⚡ 最佳实践
 
@@ -1054,18 +1118,26 @@ uv run python server.py
 
 ### 运行测试
 
-后端测试使用 Python 标准库 `unittest`，在项目根目录执行：
+后端测试使用 Python 标准库 `unittest`（兼容 `pytest`），在项目根目录执行：
 
 ```bash
 cd server
 uv run python -m unittest discover -s tests
+# 或
+uv run python -m pytest tests -q
+```
+
+前端工具函数单测使用 Node 内置测试运行器：
+
+```bash
+node --test src/utils/*.test.js
 ```
 
 ### 项目架构与代码组织
 
-- **前端** — 单文件组件 (`mistake-notebook.jsx`)，便于快速迭代
-- **后端** — 模块化设计，易于扩展和维护
-- **数据库** — SQLite，轻量级，便于本地测试和部署
+- **前端** — 主应用为单文件组件 (`mistake-notebook.jsx`)，复杂页签拆分为 `src/components/` 下的独立组件（题集、打印卷、知识库对话、作业卷批改、裁图入库弹窗），纯逻辑抽到 `src/utils/` 并附单测
+- **后端** — 模块化设计（`db.py` / `llm.py` / `grading.py` / `similar.py` / `path_resolver.py`），易于扩展和维护
+- **数据库** — SQLite，轻量级，便于本地测试和部署；所有写操作在异常时 rollback 并在 `finally` 中关闭连接
 
 ## 📄 许可证
 

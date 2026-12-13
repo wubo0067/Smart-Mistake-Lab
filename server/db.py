@@ -1,3 +1,4 @@
+import re
 import sqlite3
 import json
 import os
@@ -49,13 +50,51 @@ def reset_current_db(token: contextvars.Token) -> None:
         pass
 
 
+# 已在当前进程执行过 schema 初始化的数据库路径集合（按规范化绝对路径缓存）
+_INITIALIZED_DBS: set[str] = set()
+
+
+def _db_cache_key(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def ensure_db_initialized(db_path: str | None = None) -> None:
+    """确保指定学生库已执行 schema 迁移（进程内 O(1) 缓存，避免存量学生库缺表）。"""
+    target = db_path or get_current_db_path()
+    key = _db_cache_key(target)
+    if key in _INITIALIZED_DBS:
+        return
+    init_db(target)
+
+
 def get_db():
     """
     获取数据库连接，设置 row_factory 为 sqlite3.Row 以便按列名访问。
     连接的是「当前学生」对应的库（由 set_current_db 决定），未设置时用默认库。"""
-    conn = sqlite3.connect(get_current_db_path())
+    target = get_current_db_path()
+    ensure_db_initialized(target)
+    conn = sqlite3.connect(target)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def init_all_student_dbs() -> int:
+    """启动时统一初始化默认库与所有已注册学生库，防止存量多学生库缺失新表。"""
+    init_students_db()
+    targets: list[str] = [DB_PATH]
+    seen = {_db_cache_key(DB_PATH)}
+    for student in list_students():
+        db_file = (student.get("db_file") or "").strip()
+        if not db_file:
+            continue
+        path = db_file if os.path.isabs(db_file) else os.path.join(DATA_DIR, db_file)
+        k = _db_cache_key(path)
+        if k not in seen:
+            seen.add(k)
+            targets.append(path)
+    for path in targets:
+        init_db(path)
+    return len(targets)
 
 
 # --- 学生注册表（多账户） ---
@@ -450,6 +489,80 @@ def init_db(db_path: str | None = None):
         )
     except sqlite3.OperationalError:
         pass
+    # 作业卷批改（整卷 -> 多页原图 -> 逐题判定与步骤检查）表：按学生库天然隔离
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS homework_papers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            subject TEXT NOT NULL DEFAULT '',
+            folder_rel_path TEXT DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            total_questions INTEGER DEFAULT 0,
+            correct_count INTEGER DEFAULT 0,
+            partial_count INTEGER DEFAULT 0,
+            wrong_count INTEGER DEFAULT 0,
+            blank_count INTEGER DEFAULT 0,
+            accuracy_rate REAL DEFAULT 0.0,
+            teacher_comment TEXT DEFAULT '',
+            weak_points TEXT DEFAULT '[]',
+            error_message TEXT DEFAULT '',
+            created_at TIMESTAMP,
+            graded_at TIMESTAMP,
+            updated_at TIMESTAMP
+        )
+    """)
+    try:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_hw_papers_subj_date ON homework_papers(subject, created_at DESC)"
+        )
+    except sqlite3.OperationalError:
+        pass
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS homework_paper_pages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            paper_id INTEGER NOT NULL,
+            page_index INTEGER NOT NULL DEFAULT 1,
+            file_path TEXT NOT NULL,
+            file_name TEXT DEFAULT '',
+            created_at TIMESTAMP,
+            UNIQUE(paper_id, page_index)
+        )
+    """)
+    try:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_hw_pages_paper ON homework_paper_pages(paper_id, page_index ASC)"
+        )
+    except sqlite3.OperationalError:
+        pass
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS homework_paper_questions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            paper_id INTEGER NOT NULL,
+            page_index INTEGER NOT NULL DEFAULT 1,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            question_no TEXT DEFAULT '',
+            question_type TEXT DEFAULT 'solution',
+            stem_excerpt TEXT DEFAULT '',
+            student_answer TEXT DEFAULT '',
+            standard_answer TEXT DEFAULT '',
+            verdict TEXT NOT NULL DEFAULT 'wrong',
+            manual_verdict TEXT DEFAULT '',
+            deduction_points TEXT DEFAULT '[]',
+            step_checks TEXT DEFAULT '[]',
+            analysis TEXT DEFAULT '',
+            model_solution TEXT DEFAULT '',
+            knowledge_points TEXT DEFAULT '[]',
+            teacher_note TEXT DEFAULT '',
+            imported_file_path TEXT DEFAULT '',
+            created_at TIMESTAMP
+        )
+    """)
+    try:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_hw_q_paper ON homework_paper_questions(paper_id, sort_order ASC, id ASC)"
+        )
+    except sqlite3.OperationalError:
+        pass
     try:
         conn.execute(
             "ALTER TABLE ai_token_total ADD COLUMN cached_tokens INTEGER DEFAULT 0"
@@ -458,6 +571,7 @@ def init_db(db_path: str | None = None):
         pass
     conn.commit()
     conn.close()
+    _INITIALIZED_DBS.add(_db_cache_key(target))
 
 
 # --- Config ---
@@ -2579,3 +2693,776 @@ def unbind_problem_kb_session(file_path: str, thread_id: str) -> bool:
     removed = cur.rowcount > 0
     conn.close()
     return removed
+
+
+# --- 作业卷批改（Homework Papers / Pages / Questions） ---
+
+HOMEWORK_VERDICTS = ("correct", "partial", "wrong", "blank")
+HOMEWORK_QTYPES = ("choice", "blank", "solution")
+
+
+def get_default_homework_dir() -> str:
+    """获取默认作业卷本地归档根目录（server/homework_papers，与自定义目录结构完全一致，便于整目录迁移）。"""
+    return os.path.join(DATA_DIR, "homework_papers")
+
+
+def get_effective_homework_dir() -> str:
+    """获取当前作业卷本地归档根目录（未配置时使用 server/homework_papers）。"""
+    configured = (get_config_value("homework_dir") or "").strip()
+    if configured:
+        return configured
+    return get_default_homework_dir()
+
+
+def record_homework_dir_history(old_dir: str) -> None:
+    """记录曾使用过的作业卷目录（最多保留 5 个），便于切换目录后兜底查找或迁移。"""
+    clean = (old_dir or "").strip()
+    if not clean:
+        return
+    raw = get_config_value("homework_dir_history") or "[]"
+    history = _safe_json_list(raw)
+    norm_new = os.path.normcase(os.path.abspath(clean))
+    merged = [clean]
+    seen = {norm_new}
+    for item in history:
+        s = str(item or "").strip()
+        if not s:
+            continue
+        k = os.path.normcase(os.path.abspath(s))
+        if k not in seen:
+            seen.add(k)
+            merged.append(s)
+        if len(merged) >= 5:
+            break
+    set_config_value("homework_dir_history", json.dumps(merged, ensure_ascii=False))
+
+
+def get_homework_dir_candidates() -> list[str]:
+    """按优先级返回作业卷目录候选列表：当前有效目录 -> 默认隔离目录 -> 历史目录（含搬迁 <db_stem> 子目录兜底）。"""
+    db_stem = os.path.splitext(os.path.basename(get_current_db_path()))[0] or "default"
+    base_list = [get_effective_homework_dir(), get_default_homework_dir()]
+    base_list.extend(
+        str(x or "").strip()
+        for x in _safe_json_list(get_config_value("homework_dir_history") or "[]")
+    )
+
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(p: str) -> None:
+        if not p:
+            return
+        k = os.path.normcase(os.path.abspath(p))
+        if k not in seen:
+            seen.add(k)
+            candidates.append(p)
+
+    for root in base_list:
+        if not root:
+            continue
+        _add(root)
+        # 兼容用户手工将整个 server/homework_papers（内含 data/ 等库名子目录）直接剪切/复制到自定义目录
+        _add(os.path.join(root, db_stem))
+        _add(os.path.join(root, "homework_papers", db_stem))
+    return candidates
+
+
+def list_homework_paper_folders() -> list[str]:
+    """返回所有已保存作业卷的 folder_rel_path 列表。"""
+    conn = get_db()
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT folder_rel_path FROM homework_papers WHERE COALESCE(folder_rel_path, '') != ''"
+        ).fetchall()
+        return [str(r["folder_rel_path"]).strip() for r in rows if str(r["folder_rel_path"] or "").strip()]
+    finally:
+        conn.close()
+
+
+def _safe_json_list(raw) -> list:
+    if isinstance(raw, list):
+        return raw
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else []
+    except (ValueError, TypeError):
+        return []
+
+
+def _effective_verdict(verdict: str, manual_verdict: str) -> str:
+    mv = (manual_verdict or "").strip()
+    if mv in HOMEWORK_VERDICTS:
+        return mv
+    v = (verdict or "").strip()
+    return v if v in HOMEWORK_VERDICTS else "wrong"
+
+
+def _recompute_homework_stats(conn, paper_id: int) -> dict:
+    rows = conn.execute(
+        "SELECT verdict, manual_verdict FROM homework_paper_questions WHERE paper_id = ?",
+        (paper_id,),
+    ).fetchall()
+    total = len(rows)
+    correct = 0
+    partial = 0
+    wrong = 0
+    blank = 0
+    for r in rows:
+        ev = _effective_verdict(r["verdict"], r["manual_verdict"])
+        if ev == "correct":
+            correct += 1
+        elif ev == "partial":
+            partial += 1
+        elif ev == "blank":
+            blank += 1
+        else:
+            wrong += 1
+    accuracy = round(((correct + 0.5 * partial) / total) * 100.0, 1) if total > 0 else 0.0
+    now = _now()
+    conn.execute(
+        """
+        UPDATE homework_papers
+        SET total_questions = ?, correct_count = ?, partial_count = ?,
+            wrong_count = ?, blank_count = ?, accuracy_rate = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (total, correct, partial, wrong, blank, accuracy, now, paper_id),
+    )
+    return {
+        "total_questions": total,
+        "correct_count": correct,
+        "partial_count": partial,
+        "wrong_count": wrong,
+        "blank_count": blank,
+        "accuracy_rate": accuracy,
+    }
+
+
+def create_homework_paper(
+    title: str,
+    subject: str,
+    folder_rel_path: str = "",
+    pages: list[dict] | None = None,
+) -> dict:
+    clean_title = (title or "").strip() or "未命名作业卷"
+    clean_subj = (subject or "").strip() or "数学"
+    now = _now()
+    conn = get_db()
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO homework_papers
+                (title, subject, folder_rel_path, status, created_at, updated_at)
+            VALUES (?, ?, ?, 'grading', ?, ?)
+            """,
+            (clean_title, clean_subj, (folder_rel_path or "").replace("\\", "/"), now, now),
+        )
+        paper_id = cur.lastrowid
+        for idx, pg in enumerate(pages or [], start=1):
+            conn.execute(
+                """
+                INSERT INTO homework_paper_pages (paper_id, page_index, file_path, file_name, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    paper_id,
+                    int(pg.get("page_index") or idx),
+                    str(pg.get("file_path") or "").replace("\\", "/"),
+                    str(pg.get("file_name") or ""),
+                    now,
+                ),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    detail = get_homework_paper_detail(paper_id)
+    if detail is None:
+        raise ValueError("创建作业卷记录失败")
+    return detail
+
+
+def update_homework_paper_pages_and_folder(
+    paper_id: int,
+    folder_rel_path: str,
+    pages: list[dict],
+) -> None:
+    now = _now()
+    conn = get_db()
+    try:
+        conn.execute(
+            "UPDATE homework_papers SET folder_rel_path = ?, updated_at = ? WHERE id = ?",
+            ((folder_rel_path or "").replace("\\", "/"), now, paper_id),
+        )
+        conn.execute("DELETE FROM homework_paper_pages WHERE paper_id = ?", (paper_id,))
+        for idx, pg in enumerate(pages or [], start=1):
+            conn.execute(
+                """
+                INSERT INTO homework_paper_pages (paper_id, page_index, file_path, file_name, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    paper_id,
+                    int(pg.get("page_index") or idx),
+                    str(pg.get("file_path") or "").replace("\\", "/"),
+                    str(pg.get("file_name") or ""),
+                    now,
+                ),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _normalize_homework_qno_key(qno: str, strip_page_suffix: bool = True) -> str:
+    """归一化题号用于重批匹配：忽略全半角括号、「第/题」前后缀、空格及去重追加的「（第X页）」。"""
+    s = str(qno or "").strip().lower()
+    s = s.replace("（", "(").replace("）", ")")
+    if strip_page_suffix:
+        s = re.sub(r"\(\s*第\s*\d+\s*页\s*\)$", "", s)
+    s = re.sub(r"^第\s*", "", s)
+    s = re.sub(r"\s*题$", "", s)
+    s = re.sub(r"\s+", "", s)
+    return s
+
+
+def save_homework_grading_result(
+    paper_id: int,
+    questions: list[dict],
+    teacher_comment: str = "",
+    weak_points: list[str] | None = None,
+) -> dict | None:
+    conn = get_db()
+    try:
+        row = conn.execute("SELECT id FROM homework_papers WHERE id = ?", (paper_id,)).fetchone()
+        if not row:
+            return None
+
+        # 重批前快照人工成果（人工判分 / 老师备注 / 已入错题库标记），避免静默覆盖丢失
+        existing_rows = conn.execute(
+            """
+            SELECT page_index, question_no, manual_verdict, teacher_note, imported_file_path
+            FROM homework_paper_questions
+            WHERE paper_id = ?
+            """,
+            (paper_id,),
+        ).fetchall()
+        by_page_exact: dict[tuple[int, str], list[dict]] = {}
+        by_page_base: dict[tuple[int, str], list[dict]] = {}
+        qno_base_counts: Counter = Counter()
+        all_snapshots: list[tuple[str, dict]] = []
+        for er in existing_rows:
+            mv = str(er["manual_verdict"] or "").strip()
+            tn = str(er["teacher_note"] or "")
+            imp = str(er["imported_file_path"] or "").strip()
+            if not (mv or tn or imp):
+                continue
+            exact_key = _normalize_homework_qno_key(er["question_no"], strip_page_suffix=False)
+            base_key = _normalize_homework_qno_key(er["question_no"], strip_page_suffix=True)
+            if not (exact_key or base_key):
+                continue
+            snap = {
+                "manual_verdict": mv,
+                "teacher_note": tn,
+                "imported_file_path": imp,
+                "used": False,
+            }
+            pidx = int(er["page_index"] or 1)
+            if exact_key:
+                by_page_exact.setdefault((pidx, exact_key), []).append(snap)
+            if base_key:
+                by_page_base.setdefault((pidx, base_key), []).append(snap)
+                qno_base_counts[base_key] += 1
+                all_snapshots.append((base_key, snap))
+
+        by_unique_qno: dict[str, dict] = {
+            nk: snap for nk, snap in all_snapshots if qno_base_counts[nk] == 1
+        }
+
+        # 2-pass 匹配：先让同页 (page_idx, exact/base) 优先认领，避免跨页兜底被另一页同号「抢占」
+        prepared = list(questions or [])
+        matched_snaps: list[dict | None] = [None] * len(prepared)
+        parsed_meta: list[tuple[int, str, str, str, str]] = []
+        for order, q in enumerate(prepared):
+            page_idx = max(1, int(q.get("page_index") or 1))
+            qno_str = str(q.get("question_no") or str(order + 1))
+            raw_qno_str = str(q.get("raw_question_no") or qno_str)
+            exact_key = _normalize_homework_qno_key(qno_str, strip_page_suffix=False)
+            raw_base_key = _normalize_homework_qno_key(raw_qno_str, strip_page_suffix=True)
+            qno_base_key = _normalize_homework_qno_key(qno_str, strip_page_suffix=True)
+            parsed_meta.append((page_idx, qno_str, exact_key, raw_base_key, qno_base_key))
+
+            exact_cands = [s for s in by_page_exact.get((page_idx, exact_key), []) if not s["used"]] if exact_key else []
+            if len(exact_cands) == 1:
+                exact_cands[0]["used"] = True
+                matched_snaps[order] = exact_cands[0]
+                continue
+            for bkey in (raw_base_key, qno_base_key):
+                if not bkey:
+                    continue
+                cands = [s for s in by_page_base.get((page_idx, bkey), []) if not s["used"]]
+                if len(cands) == 1:
+                    cands[0]["used"] = True
+                    matched_snaps[order] = cands[0]
+                    break
+
+        for order, (page_idx, _qno_str, _ek, raw_base_key, qno_base_key) in enumerate(parsed_meta):
+            if matched_snaps[order] is not None:
+                continue
+            for bkey in (raw_base_key, qno_base_key):
+                if not bkey:
+                    continue
+                cand2 = by_unique_qno.get(bkey)
+                if cand2 and not cand2["used"]:
+                    cand2["used"] = True
+                    matched_snaps[order] = cand2
+                    break
+
+        now = _now()
+        conn.execute("DELETE FROM homework_paper_questions WHERE paper_id = ?", (paper_id,))
+        for order, q in enumerate(prepared):
+            qtype = str(q.get("question_type") or "solution").strip().lower()
+            if qtype not in HOMEWORK_QTYPES:
+                qtype = "solution"
+            verdict = str(q.get("verdict") or "wrong").strip().lower()
+            if verdict not in HOMEWORK_VERDICTS:
+                verdict = "wrong"
+            page_idx, qno_str, _ek, _rbk, _qbk = parsed_meta[order]
+            preserved = matched_snaps[order]
+            if preserved is not None:
+                keep_manual = preserved["manual_verdict"]
+                keep_note = preserved["teacher_note"]
+                keep_imported = preserved["imported_file_path"]
+            else:
+                keep_manual = ""
+                keep_note = ""
+                keep_imported = ""
+
+            conn.execute(
+                """
+                INSERT INTO homework_paper_questions (
+                    paper_id, page_index, sort_order, question_no, question_type,
+                    stem_excerpt, student_answer, standard_answer, verdict, manual_verdict,
+                    deduction_points, step_checks, analysis, model_solution,
+                    knowledge_points, teacher_note, imported_file_path, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    paper_id,
+                    page_idx,
+                    order,
+                    qno_str,
+                    qtype,
+                    str(q.get("stem_excerpt") or ""),
+                    str(q.get("student_answer") or ""),
+                    str(q.get("standard_answer") or ""),
+                    verdict,
+                    keep_manual,
+                    json.dumps(q.get("deduction_points") or [], ensure_ascii=False),
+                    json.dumps(q.get("step_checks") or [], ensure_ascii=False),
+                    str(q.get("analysis") or ""),
+                    str(q.get("model_solution") or ""),
+                    json.dumps(q.get("knowledge_points") or [], ensure_ascii=False),
+                    keep_note,
+                    keep_imported,
+                    now,
+                ),
+            )
+
+        _recompute_homework_stats(conn, paper_id)
+        conn.execute(
+            """
+            UPDATE homework_papers
+            SET status = 'done', teacher_comment = ?, weak_points = ?,
+                error_message = '', graded_at = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                str(teacher_comment or ""),
+                json.dumps(weak_points or [], ensure_ascii=False),
+                now,
+                now,
+                paper_id,
+            ),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return get_homework_paper_detail(paper_id)
+
+
+def mark_homework_paper_error(paper_id: int, error_message: str) -> dict | None:
+    conn = get_db()
+    try:
+        row = conn.execute("SELECT id FROM homework_papers WHERE id = ?", (paper_id,)).fetchone()
+        if not row:
+            return None
+        conn.execute(
+            "UPDATE homework_papers SET status = 'error', error_message = ?, updated_at = ? WHERE id = ?",
+            (str(error_message or "")[:500], _now(), paper_id),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return get_homework_paper_detail(paper_id)
+
+
+def list_homework_papers(subject: str = "", query: str = "") -> list[dict]:
+    conn = get_db()
+    try:
+        clauses = []
+        params = []
+        if subject and subject.strip():
+            clauses.append("p.subject = ?")
+            params.append(subject.strip())
+        if query and query.strip():
+            like = f"%{query.strip()}%"
+            clauses.append("(p.title LIKE ? OR COALESCE(p.teacher_comment, '') LIKE ?)")
+            params.extend([like, like])
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = conn.execute(
+            f"""
+            SELECT p.*,
+                   (SELECT COUNT(*) FROM homework_paper_pages pg WHERE pg.paper_id = p.id) AS page_count,
+                   (SELECT pg.file_path FROM homework_paper_pages pg WHERE pg.paper_id = p.id ORDER BY pg.page_index ASC LIMIT 1) AS first_page_path
+            FROM homework_papers p
+            {where_sql}
+            ORDER BY p.created_at DESC, p.id DESC
+            """,
+            params,
+        ).fetchall()
+    finally:
+        conn.close()
+
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["weak_points"] = _safe_json_list(d.get("weak_points"))
+        d["page_count"] = d.get("page_count") or 0
+        d["first_page_path"] = d.get("first_page_path") or ""
+        out.append(d)
+    return out
+
+
+def get_homework_paper_detail(paper_id: int) -> dict | None:
+    conn = get_db()
+    try:
+        prow = conn.execute("SELECT * FROM homework_papers WHERE id = ?", (paper_id,)).fetchone()
+        if not prow:
+            return None
+        page_rows = conn.execute(
+            "SELECT id, paper_id, page_index, file_path, file_name, created_at FROM homework_paper_pages WHERE paper_id = ? ORDER BY page_index ASC, id ASC",
+            (paper_id,),
+        ).fetchall()
+        q_rows = conn.execute(
+            "SELECT * FROM homework_paper_questions WHERE paper_id = ? ORDER BY sort_order ASC, id ASC",
+            (paper_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    paper = dict(prow)
+    paper["weak_points"] = _safe_json_list(paper.get("weak_points"))
+    paper["pages"] = [dict(r) for r in page_rows]
+    paper["page_count"] = len(paper["pages"])
+
+    questions = []
+    for qr in q_rows:
+        qd = dict(qr)
+        qd["deduction_points"] = _safe_json_list(qd.get("deduction_points"))
+        qd["step_checks"] = _safe_json_list(qd.get("step_checks"))
+        qd["knowledge_points"] = _safe_json_list(qd.get("knowledge_points"))
+        qd["effective_verdict"] = _effective_verdict(qd.get("verdict", ""), qd.get("manual_verdict", ""))
+        questions.append(qd)
+    paper["questions"] = questions
+    return paper
+
+
+def update_homework_question(
+    paper_id: int,
+    question_id: int,
+    manual_verdict: str | None = None,
+    teacher_note: str | None = None,
+) -> dict | None:
+    conn = get_db()
+    try:
+        qrow = conn.execute(
+            "SELECT id FROM homework_paper_questions WHERE id = ? AND paper_id = ?",
+            (question_id, paper_id),
+        ).fetchone()
+        if not qrow:
+            return None
+
+        updates = []
+        params = []
+        if manual_verdict is not None:
+            mv = str(manual_verdict).strip().lower()
+            if mv != "" and mv not in HOMEWORK_VERDICTS:
+                raise ValueError("判定值必须为 correct / partial / wrong / blank 或空串")
+            updates.append("manual_verdict = ?")
+            params.append(mv)
+        if teacher_note is not None:
+            updates.append("teacher_note = ?")
+            params.append(str(teacher_note))
+        if updates:
+            params.append(question_id)
+            conn.execute(f"UPDATE homework_paper_questions SET {', '.join(updates)} WHERE id = ?", params)
+            _recompute_homework_stats(conn, paper_id)
+            conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return get_homework_paper_detail(paper_id)
+
+
+def has_indexed_image(file_path: str) -> bool:
+    """检查错题库中是否已存在指定图片路径记录（兼容相对/绝对/斜杠差异）。"""
+    if not file_path:
+        return False
+    image_dir = get_config_value("image_dir") or ""
+    storage_path = to_db_image_path(file_path, image_dir).replace("\\", "/")
+    candidates = [storage_path, file_path.replace("\\", "/")]
+    for c in _build_path_candidates(file_path):
+        if c not in candidates:
+            candidates.append(c)
+    conn = get_db()
+    try:
+        ph = ", ".join("?" for _ in candidates)
+        row = conn.execute(
+            f"SELECT 1 FROM images WHERE file_path IN ({ph}) LIMIT 1",
+            candidates,
+        ).fetchone()
+        return row is not None
+    finally:
+        conn.close()
+
+
+def import_homework_question_to_mistake_atomic(
+    paper_id: int,
+    question_id: int,
+    file_path: str,
+    rel_path: str,
+    title: str,
+    summary: str,
+    content: str,
+    tags: list[str],
+    notes: str = "",
+    mastery: str = "unfamiliar",
+    practice_count: int = 0,
+    subject: str = "",
+    difficulty: int = 3,
+) -> dict | None:
+    """单事务完成「写入错题库 images」与「回填作业卷题目 imported_file_path」。"""
+    image_dir = get_config_value("image_dir") or ""
+    storage_path = to_db_image_path(file_path, image_dir).replace("\\", "/")
+    norm_rel = str(rel_path or storage_path).replace("\\", "/")
+    now = _now()
+
+    conn = get_db()
+    try:
+        qrow = conn.execute(
+            "SELECT id FROM homework_paper_questions WHERE id = ? AND paper_id = ?",
+            (question_id, paper_id),
+        ).fetchone()
+        if not qrow:
+            return None
+
+        old = conn.execute(
+            "SELECT created_at FROM images WHERE file_path = ?", (storage_path,)
+        ).fetchone()
+        original_created_at = old["created_at"] if old else now
+
+        conn.execute(
+            """INSERT OR REPLACE INTO images
+              (file_path, file_name, subject, title, summary, content, tags, notes, mastery,
+               practice_count, last_practiced_at, solution, difficulty, indexed_at, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                storage_path,
+                os.path.basename(file_path),
+                subject,
+                title,
+                summary,
+                content,
+                json.dumps(tags or [], ensure_ascii=False),
+                notes,
+                mastery,
+                practice_count,
+                None,
+                "",
+                difficulty,
+                now,
+                original_created_at,
+            ),
+        )
+        conn.execute(
+            "UPDATE homework_paper_questions SET imported_file_path = ? WHERE id = ?",
+            (norm_rel, question_id),
+        )
+        conn.execute(
+            "UPDATE homework_papers SET updated_at = ? WHERE id = ?",
+            (now, paper_id),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return get_homework_paper_detail(paper_id)
+
+
+def delete_homework_paper(paper_id: int) -> dict | None:
+    conn = get_db()
+    try:
+        prow = conn.execute(
+            "SELECT id, folder_rel_path FROM homework_papers WHERE id = ?", (paper_id,)
+        ).fetchone()
+        if not prow:
+            return None
+        page_rows = conn.execute(
+            "SELECT file_path FROM homework_paper_pages WHERE paper_id = ?", (paper_id,)
+        ).fetchall()
+        conn.execute("DELETE FROM homework_paper_questions WHERE paper_id = ?", (paper_id,))
+        conn.execute("DELETE FROM homework_paper_pages WHERE paper_id = ?", (paper_id,))
+        conn.execute("DELETE FROM homework_papers WHERE id = ?", (paper_id,))
+        conn.commit()
+        return {
+            "folder_rel_path": prow["folder_rel_path"] or "",
+            "page_paths": [r["file_path"] for r in page_rows],
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_homework_analytics(subject: str = "") -> dict:
+    conn = get_db()
+    try:
+        params = []
+        where = "WHERE status = 'done'"
+        if subject and subject.strip():
+            where += " AND subject = ?"
+            params.append(subject.strip())
+
+        papers = conn.execute(
+            f"""
+            SELECT id, title, subject, total_questions, correct_count, partial_count,
+                   wrong_count, blank_count, accuracy_rate, weak_points, created_at, graded_at
+            FROM homework_papers
+            {where}
+            ORDER BY COALESCE(graded_at, created_at) ASC, id ASC
+            """,
+            params,
+        ).fetchall()
+
+        paper_ids = [r["id"] for r in papers]
+        by_type = {
+            qt: {"total": 0, "correct": 0, "partial": 0, "wrong": 0, "blank": 0, "accuracy": 0.0}
+            for qt in HOMEWORK_QTYPES
+        }
+        weak_counter: Counter = Counter()
+        papers_with_q_kps: set[int] = set()
+
+        if paper_ids:
+            ph = ",".join("?" for _ in paper_ids)
+            q_rows = conn.execute(
+                f"""
+                SELECT paper_id, question_type, verdict, manual_verdict, knowledge_points
+                FROM homework_paper_questions
+                WHERE paper_id IN ({ph})
+                """,
+                paper_ids,
+            ).fetchall()
+            for qr in q_rows:
+                qt = qr["question_type"] if qr["question_type"] in by_type else "solution"
+                ev = _effective_verdict(qr["verdict"], qr["manual_verdict"])
+                by_type[qt]["total"] += 1
+                by_type[qt][ev] += 1
+                if ev in ("wrong", "partial"):
+                    kps = [
+                        str(kp or "").strip()
+                        for kp in _safe_json_list(qr["knowledge_points"])
+                        if str(kp or "").strip()
+                    ]
+                    if kps:
+                        papers_with_q_kps.add(qr["paper_id"])
+                        for name in kps:
+                            weak_counter[name] += 1
+
+        # 仅当某份作业卷的错题/半对题没有任何知识点标签时，才回退使用卷级 weak_points 兜底，
+        # 避免同一考点在卷级总结和题目级标签里被重复计数
+        for p in papers:
+            if p["id"] in papers_with_q_kps:
+                continue
+            for wp in _safe_json_list(p["weak_points"]):
+                name = str(wp or "").strip()
+                if name:
+                    weak_counter[name] += 1
+    finally:
+        conn.close()
+
+    for qt, stats in by_type.items():
+        if stats["total"] > 0:
+            stats["accuracy"] = round(
+                ((stats["correct"] + 0.5 * stats["partial"]) / stats["total"]) * 100.0, 1
+            )
+
+    paper_count = len(papers)
+    total_questions = sum(r["total_questions"] or 0 for r in papers)
+    total_correct = sum(r["correct_count"] or 0 for r in papers)
+    total_partial = sum(r["partial_count"] or 0 for r in papers)
+    # 按题数加权的综合正确率（避免 1 题卷和 50 题卷等权）
+    avg_accuracy = (
+        round(((total_correct + 0.5 * total_partial) / total_questions) * 100.0, 1)
+        if total_questions > 0
+        else 0.0
+    )
+    paper_avg_accuracy = (
+        round(sum(r["accuracy_rate"] or 0.0 for r in papers) / paper_count, 1)
+        if paper_count > 0
+        else 0.0
+    )
+    trend = [
+        {
+            "id": r["id"],
+            "title": r["title"],
+            "subject": r["subject"],
+            "date": str(r["graded_at"] or r["created_at"] or "")[:10],
+            "accuracy_rate": r["accuracy_rate"] or 0.0,
+            "total_questions": r["total_questions"] or 0,
+            "correct_count": r["correct_count"] or 0,
+            "partial_count": r["partial_count"] or 0,
+            "wrong_count": r["wrong_count"] or 0,
+        }
+        for r in papers[-20:]
+    ]
+
+    return {
+        "paper_count": paper_count,
+        "total_questions": total_questions,
+        "avg_accuracy": avg_accuracy,
+        "paper_avg_accuracy": paper_avg_accuracy,
+        "trend": trend,
+        "by_type": by_type,
+        "weak_points": [
+            {"name": name, "count": cnt} for name, cnt in weak_counter.most_common(12)
+        ],
+    }

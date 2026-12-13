@@ -22,6 +22,7 @@ https://github.com/user-attachments/assets/1de530cd-a875-4edb-957f-4757d01ee6d7
 - 💾 **Local storage** — Metadata is stored in SQLite; question and solution images stay in their image folders.
 - 📚 **Subject knowledge-base Q&A** — Integrates with [sida-agent](https://github.com/wubo0067/sida-agent) for textbook Q&A, page citations, and original-page images. See [Knowledge-base integration](#-knowledge-base-integration-sida-agent). Questions can be bound to knowledge-base chat sessions with a draggable, resizable floating chat window.
 - 🗂️ **Practice sets & multi-round training** — Build sets with smart auto-picking or manual selection, train question by question (timer, spoiler mask, retry rounds), and print practice sheets. See [Practice sets and training](#practice-sets-and-training).
+- 📝 **AI homework-paper grading** — Upload or paste multi-page homework photos and have AI grade the whole paper like a junior-high teacher: per-question verdicts, step-by-step checks, deduction points, and model solutions. Supports manual re-judging, regrade that preserves manual work, trend/weak-point analytics, and one-click import into the notebook. See [AI homework grading](#-ai-homework-grading).
 
 ## Features
 
@@ -100,6 +101,22 @@ Mistakes and knowledge-base chats can be **linked**, combining learning and prac
 - **Attach question context** — When **Attach question context** is on, the **first message of a new chat** includes the question's subject, tags, and text summary as background for more relevant answers; turn it off to ask plain textbook-concept questions.
 - **Ask the knowledge base while training** — The training view adds an "Ask knowledge base" button alongside hints and the AI explanation; it expands on demand without fighting the spoiler mask.
 
+### 📝 AI homework grading
+
+Hand a whole homework paper (multi-page photos) to AI to be graded like an experienced **junior-high teacher**, producing per-question verdicts, step-by-step checks, deduction points, and model solutions — and import the mistakes straight into the notebook.
+
+- **📤 Multi-page upload & paste** — Drag/select files or **paste screenshots continuously with Ctrl+V**; up to 20 pages per paper. Images are compressed before upload (long side ≤ 2200 px) and each page can be rotated 90°.
+- **👩‍🏫 Whole-paper grading** — Reuses the "image extraction" vision-model config. Pages are sent in batches with the last questions of the previous batch passed as context, so cross-page questions are not split or renumbered. Duplicate question numbers across pages are disambiguated with a "page N" suffix.
+- **✅ Four-state verdicts** — Each question is judged `correct` / `partial` / `wrong` / `blank`, classified as choice / fill-in-the-blank / solution. Solution questions get **line-by-line step checks** (`step_checks`), an explicit list of deduction points (`deduction_points`), and a full-mark model solution (`model_solution`).
+- **💬 Teacher comment** — A three-part comment in a teacher's voice (strengths / core deductions / improvement advice), split by page range when multiple batches are merged.
+- **🖼️ Side-by-side review** — The detail view pairs the original page (rotatable, switchable between "this page" and "whole paper", filterable by question type or wrong-only) with per-question cards; selecting a question jumps to its page.
+- **✍️ Manual re-judging & notes** — Override any verdict (correct / partial / wrong / blank) and add a teacher note; accuracy is recalculated immediately (partial counts as 0.5).
+- **🔁 Regrade preserves manual work** — **Regrade** keeps existing manual verdicts, teacher notes, and "imported to notebook" markers, even when AI renumbers questions during deduplication.
+- **✂️ Crop & import** — Drag a selection on the original page (or use the whole page) and import it into the notebook in one click; repeat imports are idempotent.
+- **📊 Trends & weak points** — Paper count, total questions, question-weighted overall accuracy and per-paper average accuracy, an accuracy trend (select a bar to reopen that paper), accuracy by question type, and the top 12 weak knowledge points.
+- **🗂️ Separate archive** — Original pages are archived in a dedicated folder (`server/homework_papers/<student-db>/<subject>/` by default, configurable in Settings), fully isolated from the mistake image folder. Deleting a paper lets you choose whether to delete its images too.
+- **🔒 Safety & limits** — Images are validated by PNG / JPEG / WebP magic bytes (forged extensions and non-whitelisted formats are rejected), limited to 20 pages / 15 MB per image / 10000 px per side; paths are normalized with realpath to prevent traversal; concurrent grading of the same paper returns 409.
+
 ## 📚 Knowledge-base integration (sida-agent)
 
 In addition to organizing students' own mistake images, the app includes a **Knowledge Base** tab that integrates with the separate open-source project [wubo0067/sida-agent: a middle-school science knowledge-base Q&A agent](https://github.com/wubo0067/sida-agent).
@@ -166,6 +183,7 @@ The app also provides two **local file-browser** endpoints, not proxied to sida-
 graph TD
     subgraph Frontend[Frontend Layer - React & Vite]
         UI[UI Components: mistake-notebook.jsx]
+        HWUI[Homework Grading: HomeworkGradingTab / HomeworkCropImportModal]
         State[State Management: React Hooks]
     end
 
@@ -178,6 +196,7 @@ graph TD
     subgraph Business_Logic[Business Logic Layer - Python]
         DB_Layer[Data Persistence: db.py]
         LLM_Logic[AI Integration: llm.py]
+        Grade_Logic[Homework Grading: grading.py]
         Sim_Logic[Similarity Search: similar.py]
         Path_Logic[Path Security: path_resolver.py]
     end
@@ -187,6 +206,7 @@ graph TD
         GlobalCfg[(Global Configuration: global_config)]
         StudentDB[(Per-student Databases: data_s*.db)]
         Images[Question Image Assets]
+        HWImages[Homework Page Archive: homework_papers/]
     end
 
     subgraph External_Services[External Services]
@@ -195,25 +215,29 @@ graph TD
     end
 
     UI <-->|HTTP/JSON| API
+    HWUI <-->|HTTP/JSON| API
     API --> Middleware
     Middleware --> DB_Layer
     API --> Proxy
     API --> LLM_Logic
+    API --> Grade_Logic
     API --> Sim_Logic
     API --> Path_Logic
+    Grade_Logic --> LLM_Logic
     DB_Layer --> RegDB
     DB_Layer --> GlobalCfg
     DB_Layer --> StudentDB
     Path_Logic --> Images
+    Path_Logic --> HWImages
     LLM_Logic <-->|HTTP/JSON| LLM_API
     Proxy <-->|HTTP/JSON| SidaAgent
 ```
 
 - **Subject folders** — First-level subfolders determine the subject; AI analysis uses that subject's knowledge-point list.
 - **Backend API layer** — FastAPI routes handle requests; student-context middleware routes data requests to the selected student's database; the knowledge-base proxy forwards requests to sida-agent over HTTP/JSON.
-- **Business logic** — `db.py` manages persistence, `llm.py` handles AI requests and subject-specific prompts, `similar.py` searches for similar questions, and `path_resolver.py` resolves image paths.
+- **Business logic** — `db.py` manages persistence, `llm.py` handles AI requests and subject-specific prompts, `grading.py` performs multi-page homework grading (prompt building, batched requests, response parsing, question-number deduplication, error sanitization), `similar.py` searches for similar questions, and `path_resolver.py` resolves image paths.
 - **External services** — **The subject knowledge base is a key service provided by sida-agent.** The backend knowledge-base proxy connects to sida-agent over HTTP/JSON, enabling textbook Q&A, knowledge retrieval, page citations, and original textbook images. Separately, `llm.py` calls LLM APIs such as OpenAI, Anthropic, DeepSeek, and Ollama for mistake analysis and other AI features.
-- **Data storage** — `students.db` stores the student registry and global settings, `data_s*.db` isolates each student's mistakes, and image assets remain in the configured image folders.
+- **Data storage** — `students.db` stores the student registry and global settings, `data_s*.db` isolates each student's mistakes, and image assets remain in the configured image folders. Homework paper pages are archived separately under `server/homework_papers/` (configurable), isolated from the mistake image folder.
 - **Frontend** — Handles presentation and interaction; it contains no AI or API-key logic.
 - **Vite proxy** — Forwards `/api` requests to the backend in development to avoid cross-origin issues.
 - **Student routing** — `students.db` stores the student registry. Middleware routes each request to that student's SQLite database using `X-Student-Id` or `?sid=`; concurrent requests remain isolated.
@@ -225,6 +249,7 @@ graph TD
 | Frontend | React + Vite |
 | Backend | Python FastAPI + Uvicorn |
 | AI requests | Python httpx (`server/llm.py`) |
+| Homework grading | Python httpx (`server/grading.py`, reusing the vision-model config and three-protocol adapters) |
 | Logging | Python logging + RotatingFileHandler (`server/log.py`) |
 | Database | SQLite via Python `sqlite3` |
 | AI APIs | Image-capable OpenAI Chat Completions, Anthropic Messages, and Ollama (including local OpenAI-compatible services such as Atomic Chat and LM Studio) |
@@ -428,6 +453,15 @@ C:\Users\me\Pictures\Mistakes\
 
 Deeper subfolders such as `数学/01-Triangles/` do not create additional subjects; their images belong to the first-level subject folder.
 
+### Homework paper folder
+
+The **Settings** page also has a **Homework paper folder** field. Leave it empty to use the default isolated folder `server/homework_papers/<student-db>/`.
+
+- Homework pages are archived as `<homework-folder>/<subject>/<date_paperId_title>/`, **fully isolated from the mistake image folder**, so the Scan page never indexes them as mistakes.
+- The setting is stored **per student**, so each student can point to their own folder.
+- After changing the folder, existing papers are still resolved from the previous folder and the recorded folder history.
+- `server/homework_papers/` is listed in `.gitignore`, so uploaded homework photos are never committed by accident.
+
 ### AI configuration (`.env`)
 
 The backend loads AI settings from the `.env` file in the project root (see `server/server.py`). The two independent configurations serve different tasks:
@@ -449,6 +483,8 @@ PROBLEM_API_KEY=sk-your-problem-analysis-api-key
 ```
 
 LLM URLs, model names, and API keys are kept in `.env`; they are not exposed to the browser or stored in the database. Restart the backend after changing these settings.
+
+> 📝 **Homework grading reuses the "image question extraction" vision config** (`IMAGE_ANALYSIS_*`); no extra setup is needed. During grading the timeout is raised to at least 180 seconds and the output limit to at least 6144 tokens so the whole-paper JSON fits.
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
@@ -567,13 +603,16 @@ Smart-Mistake-Lab/
 │   ├── components/
 │   │   ├── PracticeSetsTab.jsx   # Practice sets tab (management, training, smart auto-pick)
 │   │   ├── PracticePrintSheet.jsx # Printable practice sheet
-│   │   └── ProblemKbChat.jsx     # Floating knowledge-base chat window for questions
-│   └── utils/                  # Frontend helpers (practice-set logic, KB context building; unit tested)
+│   │   ├── ProblemKbChat.jsx     # Floating knowledge-base chat window for questions
+│   │   ├── HomeworkGradingTab.jsx    # Homework grading tab (upload, grading, side-by-side review, analytics)
+│   │   └── HomeworkCropImportModal.jsx # Crop & import a homework region into the notebook
+│   └── utils/                  # Frontend helpers (practice-set logic, KB context building, homework grading helpers; unit tested)
 └── server/
     ├── pyproject.toml          # Project config and uv dependencies
     ├── server.py               # FastAPI entry point (REST API + image service)
     ├── db.py                   # SQLite operations, migrations, subject queries
     ├── llm.py                  # AI integration, prompts, API calls, response parsing
+    ├── grading.py              # Homework grading engine (multi-page prompt, batched requests, qno dedup, error sanitization)
     ├── log.py                  # Console and rotating-file logging
     ├── similar.py              # Local similar-question search
     ├── path_resolver.py        # Image path resolution
@@ -583,6 +622,7 @@ Runtime data:
   server/data.db                # Default student's SQLite database
   server/students.db            # Student registry and global settings
   server/data_s<id>.db          # Other students' databases
+  server/homework_papers/       # Homework page archive (gitignored; configurable)
   logs/server.log               # 10 MB log file; 5 backups retained
 ```
 
@@ -591,7 +631,7 @@ Runtime data:
 | Method | Path | Description |
 | --- | --- | --- |
 | GET | `/api/health` | Health check |
-| GET | `/api/config` | Get image folder, Focus Practice timeout, and `chat_session_page_size` |
+| GET | `/api/config` | Get image folder, homework folder, Focus Practice timeout, and `chat_session_page_size` |
 | PUT | `/api/config` | Save these settings; `chat_session_page_size` defaults to 20 and has a maximum of 200 |
 | GET | `/api/ai-config` | Get AI configuration status (URLs, model names, and whether keys are set; never returns key values) |
 | PUT | `/api/ai-config` | Deprecated; LLM settings are managed only through `.env`, and writes have no effect |
@@ -632,6 +672,15 @@ Runtime data:
 | GET | `/api/problem-kb-sessions` | List knowledge-base sessions linked to a question (`file_path`) |
 | POST | `/api/problem-kb-sessions` | Link a question to a knowledge-base session (`file_path` / `thread_id` / `title`) |
 | DELETE | `/api/problem-kb-sessions` | Unlink a session (`file_path` / `thread_id`) |
+| GET | `/api/homework-image` | Serve a homework page by `path` (png/jpg/webp extension whitelist; may include `sid`) |
+| GET | `/api/homework/papers` | List homework papers (`subject` / `q`) |
+| GET | `/api/homework/analytics` | Homework analytics (`subject`): paper count, total questions, weighted accuracy, per-paper average accuracy, trend, per-type stats, top 12 weak points |
+| POST | `/api/homework/papers` | Create a paper and grade it immediately (`subject` / `title` / `pages[].data_url` / `pages[].file_name`; max 20 pages) |
+| GET | `/api/homework/papers/{paper_id}` | Paper detail (pages and per-question grading results) |
+| POST | `/api/homework/papers/{paper_id}/regrade` | Regrade (keeps manual verdicts/notes/import markers; returns 409 while another grading is running) |
+| PUT | `/api/homework/papers/{paper_id}/questions/{question_id}` | Manual verdict / teacher note (`manual_verdict` / `teacher_note`); recalculates accuracy |
+| POST | `/api/homework/papers/{paper_id}/questions/{question_id}/import-mistake` | Crop & import into the notebook (`force=true` re-imports; returns `already_imported` when already present) |
+| DELETE | `/api/homework/papers/{paper_id}` | Delete a paper (`delete_files=true` also deletes the page images) |
 
 `/api/images/all` supports `subject` (empty means all), `query` (title/question text/tags/notes), `mastery` (`mastered`, `unfamiliar`, or `practice`), `date_enabled`, `start_date`, and `end_date` (`YYYY-MM-DD`). Its response includes `{items, total_count, filtered_count, subjects}`.
 
@@ -711,6 +760,19 @@ Select a question card to open its detail dialog. Cards show the title, a few ta
 3. With **Attach question context** on, the first message of a new chat automatically includes the question's subject, tags, and text summary (toggle at the top).
 4. New sessions are automatically linked to the current question; reopen the same question later and continue them from the "sessions for this question" group in the session dropdown.
 
+### Homework grading
+
+1. Open the **Homework Grading** tab. In the "New grading" view, pick a subject and enter a title (leave it empty to generate one from the subject and date).
+2. Drag/select image files, or **paste screenshots continuously with Ctrl+V** anywhere on the page (up to 20 pages per paper). Rotate any page 90° if it is sideways.
+3. Select **Start grading**; AI grades the whole paper batch by batch. If grading fails, the paper is still saved and you can select **Regrade** later.
+4. When it finishes, you get a side-by-side view: the original page on the left (rotatable, switchable between "this page" and "whole paper", filterable by question type or wrong-only) and per-question cards on the right. Selecting a question jumps to its page.
+5. Review each verdict, deduction points, step checks, error analysis, and model solution. To disagree with AI, **override the verdict manually** and add a teacher note; accuracy is recalculated immediately.
+6. Select **Regrade** to replace the AI result — existing manual verdicts, notes, and "imported to notebook" markers are preserved.
+7. For a typical mistake, select **Import to notebook**, drag a selection on the original page (or use the whole page), and confirm. Already-imported questions show a no-op notice.
+8. Select **Trend analysis** in the toolbar to view the accuracy trend across papers (select a bar to reopen that paper), accuracy by question type, and the top 12 weak knowledge points.
+
+> 💡 Homework pages are archived under `server/homework_papers/<student-db>/<subject>/` by default and can be redirected in **Settings**. When deleting a paper you can choose whether to delete its images too.
+
 ### Daily workflow
 
 1. Put new mistake images in the appropriate subject folders.
@@ -736,6 +798,8 @@ Select a question card to open its detail dialog. Cards show the title, a few ta
 - After analyzing and indexing an image from Scan, Notebook opens to that image's subject tab.
 - The current subject tab and filters are stored in browser `localStorage`.
 - Changing subjects clears selected knowledge-point tags so filters do not carry across subjects.
+- Photographing homework — shoot the whole page, keep the paper flat, and avoid shadows and glare. Where handwriting is unclear, AI reports "illegible" instead of guessing.
+- Large papers — papers longer than 4 pages are sent in batches, with the last questions of the previous batch passed as context so cross-page questions are not split or renumbered.
 
 ## ⚡ Best practices
 
@@ -947,18 +1011,26 @@ uv run python server.py
 
 ### Run tests
 
-Backend tests use Python's standard-library `unittest`. From the project root:
+Backend tests use Python's standard-library `unittest` (also compatible with `pytest`). From the project root:
 
 ```bash
 cd server
 uv run python -m unittest discover -s tests
+# or
+uv run python -m pytest tests -q
+```
+
+Frontend helper unit tests use Node's built-in test runner:
+
+```bash
+node --test src/utils/*.test.js
 ```
 
 ### Code organization
 
-- **Frontend** — A single-file component (`mistake-notebook.jsx`) for rapid iteration.
-- **Backend** — Modular design for extensibility and maintenance.
-- **Database** — SQLite for lightweight local testing and deployment.
+- **Frontend** — The main app is a single-file component (`mistake-notebook.jsx`); complex tabs are split into components under `src/components/` (practice sets, print sheet, knowledge-base chat, homework grading, crop-import modal), with pure logic extracted into `src/utils/` and unit tested.
+- **Backend** — Modular design (`db.py` / `llm.py` / `grading.py` / `similar.py` / `path_resolver.py`) for extensibility and maintenance.
+- **Database** — SQLite for lightweight local testing and deployment; every write rolls back on error and closes its connection in a `finally` block.
 
 ## 📄 License
 

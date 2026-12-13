@@ -13,19 +13,23 @@ import os
 from pathlib import Path
 
 
-def is_path_within_directory(file_path: str, image_dir: str) -> bool:
+def is_path_within_directory(
+    file_path: str, image_dir: str, allow_root: bool = False
+) -> bool:
     """Return True only when file_path is inside image_dir, even across machines or drive letters."""
     # 空参数一律视为不安全，直接拒绝
     if not file_path or not image_dir:
         return False
 
-    # 规范化两侧路径：消除多余分隔符、`.`、以及 `..` 等，便于后续比较
-    candidate = os.path.normpath(file_path)
-    root = os.path.normpath(image_dir)
+    # 规范化并解析真实路径 + 大小写归一（Windows 下防大小写绕过与 junction/符号链接逃逸）
+    norm_dir = os.path.normpath(image_dir)
+    norm_file = os.path.normpath(file_path)
+    raw_candidate = (
+        norm_file if os.path.isabs(norm_file) else os.path.join(norm_dir, norm_file)
+    )
 
-    # 如果 candidate 是相对路径，则以 image_dir 作为基准拼接为绝对路径
-    if not os.path.isabs(candidate):
-        candidate = os.path.normpath(os.path.join(root, candidate))
+    root = os.path.normcase(os.path.realpath(norm_dir))
+    candidate = os.path.normcase(os.path.realpath(os.path.normpath(raw_candidate)))
 
     # 计算 candidate 相对于 root 的相对路径
     # 当两者位于不同盘符/文件系统根时，relpath 会抛出 ValueError，此时视为不安全
@@ -35,9 +39,15 @@ def is_path_within_directory(file_path: str, image_dir: str) -> bool:
         return False
 
     # 判定规则：
-    # - rel == "." 表示 candidate 就是 image_dir 本身，允许
-    # - 否则要求 rel 不以 ".." 开头（未逃逸出 image_dir）且不是绝对路径
-    return rel == "." or (not rel.startswith("..") and not os.path.isabs(rel))
+    # - rel == "." 表示 candidate 就是 image_dir 本身，默认拒绝（避免删目录/越权误操作）
+    # - 否则要求 rel 不是 ".."、不以 ".."+os.sep 开头（未逃逸出 image_dir）且不是绝对路径
+    if rel == ".":
+        return bool(allow_root)
+    return (
+        rel != ".."
+        and not rel.startswith(".." + os.sep)
+        and not os.path.isabs(rel)
+    )
 
 
 def _extract_relative_from_anchor(file_path: str, image_dir: str) -> str:

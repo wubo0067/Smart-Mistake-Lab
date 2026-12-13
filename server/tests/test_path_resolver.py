@@ -56,6 +56,28 @@ class ResolveImagePathTests(unittest.TestCase):
             )
         )
 
+    def test_root_directory_and_traversal_rules(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = os.path.join(tmpdir, "hw")
+            child = os.path.join(root, "math", "page_01.png")
+            os.makedirs(os.path.dirname(child), exist_ok=True)
+            Path(child).write_bytes(b"img")
+
+            # 默认拒绝根目录本身，显式 allow_root=True 才放行
+            self.assertFalse(is_path_within_directory(root, root))
+            self.assertFalse(is_path_within_directory(".", root))
+            self.assertTrue(is_path_within_directory(root, root, allow_root=True))
+
+            # 拒绝 .. 路径穿越与同前缀兄弟目录
+            self.assertFalse(is_path_within_directory("../outside.png", root))
+            sibling = os.path.join(tmpdir, "hw_other", "a.png")
+            self.assertFalse(is_path_within_directory(sibling, root))
+
+            # 正常子路径与大小写不同（Windows）放行
+            self.assertTrue(is_path_within_directory(child, root))
+            if os.name == "nt":
+                self.assertTrue(is_path_within_directory(child.upper(), root.lower()))
+
 
 if __name__ == "__main__":
     unittest.main()
