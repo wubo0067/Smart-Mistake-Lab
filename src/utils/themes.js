@@ -22,9 +22,9 @@ export const THEME_LIST = [
   {
     id: THEME_IDS.PAPER,
     name: '暖纸手账',
-    desc: '米白暖纸 · 墨蓝手账经典质感',
-    pageBgColor: '#FBF8F0',
-    swatches: ['#FBF8F0', '#4C9A8E', '#E3B341'],
+    desc: '温润暖纸 · 墨蓝轻手账质感',
+    pageBgColor: '#F8F5EE',
+    swatches: ['#F8F5EE', '#4C9A8E', '#E3B341'],
   },
   {
     id: THEME_IDS.MIST,
