@@ -496,8 +496,11 @@ def init_db(db_path: str | None = None):
             title TEXT NOT NULL,
             subject TEXT NOT NULL DEFAULT '',
             folder_rel_path TEXT DEFAULT '',
+            grading_reference TEXT DEFAULT '',
             status TEXT NOT NULL DEFAULT 'pending',
             total_questions INTEGER DEFAULT 0,
+            judged_count INTEGER DEFAULT 0,
+            needs_review_count INTEGER DEFAULT 0,
             correct_count INTEGER DEFAULT 0,
             partial_count INTEGER DEFAULT 0,
             wrong_count INTEGER DEFAULT 0,
@@ -547,6 +550,12 @@ def init_db(db_path: str | None = None):
             standard_answer TEXT DEFAULT '',
             verdict TEXT NOT NULL DEFAULT 'wrong',
             manual_verdict TEXT DEFAULT '',
+            basis TEXT DEFAULT 'ai',
+            reference_excerpt TEXT DEFAULT '',
+            needs_review INTEGER DEFAULT 0,
+            review_reasons TEXT DEFAULT '[]',
+            review_confirmed INTEGER DEFAULT 0,
+            confirmed_verdict TEXT DEFAULT '',
             deduction_points TEXT DEFAULT '[]',
             step_checks TEXT DEFAULT '[]',
             analysis TEXT DEFAULT '',
@@ -560,6 +569,32 @@ def init_db(db_path: str | None = None):
     try:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_hw_q_paper ON homework_paper_questions(paper_id, sort_order ASC, id ASC)"
+        )
+    except sqlite3.OperationalError:
+        pass
+    for ddl in (
+        "ALTER TABLE homework_papers ADD COLUMN grading_reference TEXT DEFAULT ''",
+        "ALTER TABLE homework_papers ADD COLUMN judged_count INTEGER DEFAULT 0",
+        "ALTER TABLE homework_papers ADD COLUMN needs_review_count INTEGER DEFAULT 0",
+        "ALTER TABLE homework_paper_questions ADD COLUMN basis TEXT DEFAULT 'ai'",
+        "ALTER TABLE homework_paper_questions ADD COLUMN reference_excerpt TEXT DEFAULT ''",
+        "ALTER TABLE homework_paper_questions ADD COLUMN needs_review INTEGER DEFAULT 0",
+        "ALTER TABLE homework_paper_questions ADD COLUMN review_reasons TEXT DEFAULT '[]'",
+        "ALTER TABLE homework_paper_questions ADD COLUMN review_confirmed INTEGER DEFAULT 0",
+        "ALTER TABLE homework_paper_questions ADD COLUMN confirmed_verdict TEXT DEFAULT ''",
+    ):
+        try:
+            conn.execute(ddl)
+        except sqlite3.OperationalError:
+            pass
+    try:
+        conn.execute(
+            """
+            UPDATE homework_papers
+            SET judged_count = MAX(0, total_questions - COALESCE(needs_review_count, 0))
+            WHERE COALESCE(judged_count, 0) = 0
+              AND total_questions > COALESCE(needs_review_count, 0)
+            """
         )
     except sqlite3.OperationalError:
         pass
@@ -2699,6 +2734,8 @@ def unbind_problem_kb_session(file_path: str, thread_id: str) -> bool:
 
 HOMEWORK_VERDICTS = ("correct", "partial", "wrong", "blank")
 HOMEWORK_QTYPES = ("choice", "blank", "solution")
+HOMEWORK_BASIS_TYPES = ("reference", "mixed", "ai")
+HOMEWORK_REFERENCE_MAX_CHARS = 8000
 
 
 def get_default_homework_dir() -> str:
@@ -2799,17 +2836,37 @@ def _effective_verdict(verdict: str, manual_verdict: str) -> str:
     return v if v in HOMEWORK_VERDICTS else "wrong"
 
 
+def _is_question_pending_review(row_or_dict) -> bool:
+    """判断题目是否处于「待复核」状态：需复核且尚未被老师确认或人工改判。"""
+    mv = str(row_or_dict["manual_verdict"] or "").strip()
+    if mv in HOMEWORK_VERDICTS:
+        return False
+    if bool(int(row_or_dict["review_confirmed"] or 0)):
+        return False
+    return bool(int(row_or_dict["needs_review"] or 0))
+
+
 def _recompute_homework_stats(conn, paper_id: int) -> dict:
     rows = conn.execute(
-        "SELECT verdict, manual_verdict FROM homework_paper_questions WHERE paper_id = ?",
+        """
+        SELECT verdict, manual_verdict, needs_review, review_confirmed
+        FROM homework_paper_questions
+        WHERE paper_id = ?
+        """,
         (paper_id,),
     ).fetchall()
     total = len(rows)
+    judged_count = 0
+    needs_review_count = 0
     correct = 0
     partial = 0
     wrong = 0
     blank = 0
     for r in rows:
+        if _is_question_pending_review(r):
+            needs_review_count += 1
+            continue
+        judged_count += 1
         ev = _effective_verdict(r["verdict"], r["manual_verdict"])
         if ev == "correct":
             correct += 1
@@ -2819,19 +2876,22 @@ def _recompute_homework_stats(conn, paper_id: int) -> dict:
             blank += 1
         else:
             wrong += 1
-    accuracy = round(((correct + 0.5 * partial) / total) * 100.0, 1) if total > 0 else 0.0
+    accuracy = round(((correct + 0.5 * partial) / judged_count) * 100.0, 1) if judged_count > 0 else 0.0
     now = _now()
     conn.execute(
         """
         UPDATE homework_papers
-        SET total_questions = ?, correct_count = ?, partial_count = ?,
-            wrong_count = ?, blank_count = ?, accuracy_rate = ?, updated_at = ?
+        SET total_questions = ?, judged_count = ?, needs_review_count = ?,
+            correct_count = ?, partial_count = ?, wrong_count = ?, blank_count = ?,
+            accuracy_rate = ?, updated_at = ?
         WHERE id = ?
         """,
-        (total, correct, partial, wrong, blank, accuracy, now, paper_id),
+        (total, judged_count, needs_review_count, correct, partial, wrong, blank, accuracy, now, paper_id),
     )
     return {
         "total_questions": total,
+        "judged_count": judged_count,
+        "needs_review_count": needs_review_count,
         "correct_count": correct,
         "partial_count": partial,
         "wrong_count": wrong,
@@ -2845,19 +2905,23 @@ def create_homework_paper(
     subject: str,
     folder_rel_path: str = "",
     pages: list[dict] | None = None,
+    grading_reference: str = "",
 ) -> dict:
     clean_title = (title or "").strip() or "未命名作业卷"
     clean_subj = (subject or "").strip() or "数学"
+    clean_ref = str(grading_reference or "").strip()
+    if len(clean_ref) > HOMEWORK_REFERENCE_MAX_CHARS:
+        raise ValueError(f"参考答案/评分细则最多支持 {HOMEWORK_REFERENCE_MAX_CHARS} 字")
     now = _now()
     conn = get_db()
     try:
         cur = conn.execute(
             """
             INSERT INTO homework_papers
-                (title, subject, folder_rel_path, status, created_at, updated_at)
-            VALUES (?, ?, ?, 'grading', ?, ?)
+                (title, subject, folder_rel_path, grading_reference, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'grading', ?, ?)
             """,
-            (clean_title, clean_subj, (folder_rel_path or "").replace("\\", "/"), now, now),
+            (clean_title, clean_subj, (folder_rel_path or "").replace("\\", "/"), clean_ref, now, now),
         )
         paper_id = cur.lastrowid
         for idx, pg in enumerate(pages or [], start=1):
@@ -2884,6 +2948,28 @@ def create_homework_paper(
     if detail is None:
         raise ValueError("创建作业卷记录失败")
     return detail
+
+
+def update_homework_paper_reference(paper_id: int, grading_reference: str) -> dict | None:
+    clean_ref = str(grading_reference or "").strip()
+    if len(clean_ref) > HOMEWORK_REFERENCE_MAX_CHARS:
+        raise ValueError(f"参考答案/评分细则最多支持 {HOMEWORK_REFERENCE_MAX_CHARS} 字")
+    conn = get_db()
+    try:
+        row = conn.execute("SELECT id FROM homework_papers WHERE id = ?", (paper_id,)).fetchone()
+        if not row:
+            return None
+        conn.execute(
+            "UPDATE homework_papers SET grading_reference = ?, updated_at = ? WHERE id = ?",
+            (clean_ref, _now(), paper_id),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return get_homework_paper_detail(paper_id)
 
 
 def update_homework_paper_pages_and_folder(
@@ -2939,16 +3025,21 @@ def save_homework_grading_result(
     teacher_comment: str = "",
     weak_points: list[str] | None = None,
 ) -> dict | None:
+    prepared = list(questions or [])
+    if not prepared:
+        raise ValueError("批改结果为空，不能保存为已完成")
+
     conn = get_db()
     try:
         row = conn.execute("SELECT id FROM homework_papers WHERE id = ?", (paper_id,)).fetchone()
         if not row:
             return None
 
-        # 重批前快照人工成果（人工判分 / 老师备注 / 已入错题库标记），避免静默覆盖丢失
+        # 重批前快照人工成果（人工判分 / 老师备注 / 已入错题库标记 / 已确认判定），避免静默覆盖或误延续新结论
         existing_rows = conn.execute(
             """
-            SELECT page_index, question_no, manual_verdict, teacher_note, imported_file_path
+            SELECT page_index, question_no, verdict, manual_verdict, teacher_note,
+                   imported_file_path, review_confirmed, confirmed_verdict
             FROM homework_paper_questions
             WHERE paper_id = ?
             """,
@@ -2962,7 +3053,11 @@ def save_homework_grading_result(
             mv = str(er["manual_verdict"] or "").strip()
             tn = str(er["teacher_note"] or "")
             imp = str(er["imported_file_path"] or "").strip()
-            if not (mv or tn or imp):
+            rc = int(er["review_confirmed"] or 0)
+            cv = str(er["confirmed_verdict"] or "").strip() or (
+                str(er["verdict"] or "").strip() if rc else ""
+            )
+            if not (mv or tn or imp or rc or cv):
                 continue
             exact_key = _normalize_homework_qno_key(er["question_no"], strip_page_suffix=False)
             base_key = _normalize_homework_qno_key(er["question_no"], strip_page_suffix=True)
@@ -2972,6 +3067,8 @@ def save_homework_grading_result(
                 "manual_verdict": mv,
                 "teacher_note": tn,
                 "imported_file_path": imp,
+                "review_confirmed": rc,
+                "confirmed_verdict": cv,
                 "used": False,
             }
             pidx = int(er["page_index"] or 1)
@@ -2987,7 +3084,6 @@ def save_homework_grading_result(
         }
 
         # 2-pass 匹配：先让同页 (page_idx, exact/base) 优先认领，避免跨页兜底被另一页同号「抢占」
-        prepared = list(questions or [])
         matched_snaps: list[dict | None] = [None] * len(prepared)
         parsed_meta: list[tuple[int, str, str, str, str]] = []
         for order, q in enumerate(prepared):
@@ -3031,28 +3127,74 @@ def save_homework_grading_result(
             qtype = str(q.get("question_type") or "solution").strip().lower()
             if qtype not in HOMEWORK_QTYPES:
                 qtype = "solution"
-            verdict = str(q.get("verdict") or "wrong").strip().lower()
+            verdict = str(q.get("verdict") or "").strip().lower()
+            needs_review = bool(q.get("needs_review"))
+            review_reasons = [
+                str(r or "").strip()
+                for r in (q.get("review_reasons") or [])
+                if str(r or "").strip()
+            ]
             if verdict not in HOMEWORK_VERDICTS:
-                verdict = "wrong"
+                # 兼容极少数外部直接调用未传合法 verdict 的场景：标记待复核而不是静默计错
+                verdict = "partial"
+                needs_review = True
+                if "判定状态缺失，待人工确认" not in review_reasons:
+                    review_reasons.append("判定状态缺失，待人工确认")
+            basis = str(q.get("basis") or "ai").strip().lower()
+            if basis not in HOMEWORK_BASIS_TYPES:
+                basis = "ai"
+
             page_idx, qno_str, _ek, _rbk, _qbk = parsed_meta[order]
             preserved = matched_snaps[order]
             if preserved is not None:
-                keep_manual = preserved["manual_verdict"]
                 keep_note = preserved["teacher_note"]
                 keep_imported = preserved["imported_file_path"]
+                prev_mv = preserved["manual_verdict"]
+                prev_rc = int(preserved.get("review_confirmed") or 0)
+                prev_cv = str(preserved.get("confirmed_verdict") or "").strip()
+                if prev_mv:
+                    keep_manual = prev_mv
+                    keep_confirmed = 1
+                    keep_confirmed_verdict = prev_mv
+                    eff_needs_review = 0
+                elif prev_rc:
+                    if prev_cv and verdict == prev_cv and not needs_review:
+                        keep_manual = ""
+                        keep_confirmed = 1
+                        keep_confirmed_verdict = verdict
+                        eff_needs_review = 0
+                    else:
+                        keep_manual = ""
+                        keep_confirmed = 0
+                        keep_confirmed_verdict = ""
+                        eff_needs_review = 1
+                        if prev_cv and verdict != prev_cv:
+                            change_msg = f"重批结论由「{prev_cv}」变为「{verdict}」，需重新复核"
+                            if change_msg not in review_reasons:
+                                review_reasons.append(change_msg)
+                else:
+                    keep_manual = ""
+                    keep_confirmed = 0
+                    keep_confirmed_verdict = ""
+                    eff_needs_review = int(needs_review)
             else:
                 keep_manual = ""
                 keep_note = ""
                 keep_imported = ""
+                keep_confirmed = 0
+                keep_confirmed_verdict = ""
+                eff_needs_review = int(needs_review)
 
             conn.execute(
                 """
                 INSERT INTO homework_paper_questions (
                     paper_id, page_index, sort_order, question_no, question_type,
                     stem_excerpt, student_answer, standard_answer, verdict, manual_verdict,
+                    basis, reference_excerpt, needs_review, review_reasons,
+                    review_confirmed, confirmed_verdict,
                     deduction_points, step_checks, analysis, model_solution,
                     knowledge_points, teacher_note, imported_file_path, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     paper_id,
@@ -3065,6 +3207,12 @@ def save_homework_grading_result(
                     str(q.get("standard_answer") or ""),
                     verdict,
                     keep_manual,
+                    basis,
+                    str(q.get("reference_excerpt") or "").strip(),
+                    eff_needs_review,
+                    json.dumps(review_reasons, ensure_ascii=False),
+                    keep_confirmed,
+                    keep_confirmed_verdict,
                     json.dumps(q.get("deduction_points") or [], ensure_ascii=False),
                     json.dumps(q.get("step_checks") or [], ensure_ascii=False),
                     str(q.get("analysis") or ""),
@@ -3153,6 +3301,13 @@ def list_homework_papers(subject: str = "", query: str = "") -> list[dict]:
         d["weak_points"] = _safe_json_list(d.get("weak_points"))
         d["page_count"] = d.get("page_count") or 0
         d["first_page_path"] = d.get("first_page_path") or ""
+        d["grading_reference"] = d.get("grading_reference") or ""
+        d["needs_review_count"] = d.get("needs_review_count") or 0
+        d["judged_count"] = (
+            d["judged_count"]
+            if d.get("judged_count") is not None
+            else max(0, (d.get("total_questions") or 0) - d["needs_review_count"])
+        )
         out.append(d)
     return out
 
@@ -3176,6 +3331,13 @@ def get_homework_paper_detail(paper_id: int) -> dict | None:
 
     paper = dict(prow)
     paper["weak_points"] = _safe_json_list(paper.get("weak_points"))
+    paper["grading_reference"] = paper.get("grading_reference") or ""
+    paper["needs_review_count"] = paper.get("needs_review_count") or 0
+    paper["judged_count"] = (
+        paper["judged_count"]
+        if paper.get("judged_count") is not None
+        else max(0, (paper.get("total_questions") or 0) - paper["needs_review_count"])
+    )
     paper["pages"] = [dict(r) for r in page_rows]
     paper["page_count"] = len(paper["pages"])
 
@@ -3185,7 +3347,17 @@ def get_homework_paper_detail(paper_id: int) -> dict | None:
         qd["deduction_points"] = _safe_json_list(qd.get("deduction_points"))
         qd["step_checks"] = _safe_json_list(qd.get("step_checks"))
         qd["knowledge_points"] = _safe_json_list(qd.get("knowledge_points"))
-        qd["effective_verdict"] = _effective_verdict(qd.get("verdict", ""), qd.get("manual_verdict", ""))
+        qd["review_reasons"] = _safe_json_list(qd.get("review_reasons"))
+        qd["basis"] = qd.get("basis") or "ai"
+        qd["reference_excerpt"] = qd.get("reference_excerpt") or ""
+        qd["needs_review"] = bool(int(qd.get("needs_review") or 0))
+        qd["review_confirmed"] = bool(int(qd.get("review_confirmed") or 0))
+        qd["confirmed_verdict"] = qd.get("confirmed_verdict") or ""
+        pending_rev = _is_question_pending_review(qd)
+        qd["pending_review"] = pending_rev
+        qd["effective_verdict"] = (
+            "" if pending_rev else _effective_verdict(qd.get("verdict", ""), qd.get("manual_verdict", ""))
+        )
         questions.append(qd)
     paper["questions"] = questions
     return paper
@@ -3196,11 +3368,12 @@ def update_homework_question(
     question_id: int,
     manual_verdict: str | None = None,
     teacher_note: str | None = None,
+    confirm_review: bool | None = None,
 ) -> dict | None:
     conn = get_db()
     try:
         qrow = conn.execute(
-            "SELECT id FROM homework_paper_questions WHERE id = ? AND paper_id = ?",
+            "SELECT id, verdict, manual_verdict, review_reasons FROM homework_paper_questions WHERE id = ? AND paper_id = ?",
             (question_id, paper_id),
         ).fetchone()
         if not qrow:
@@ -3208,12 +3381,27 @@ def update_homework_question(
 
         updates = []
         params = []
+        cleared_review = False
         if manual_verdict is not None:
             mv = str(manual_verdict).strip().lower()
             if mv != "" and mv not in HOMEWORK_VERDICTS:
                 raise ValueError("判定值必须为 correct / partial / wrong / blank 或空串")
             updates.append("manual_verdict = ?")
             params.append(mv)
+            if mv != "":
+                updates.extend(["needs_review = 0", "review_confirmed = 1", "confirmed_verdict = ?"])
+                params.append(mv)
+                cleared_review = True
+        if confirm_review is not None and not cleared_review:
+            if confirm_review:
+                cur_v = _effective_verdict(qrow["verdict"], qrow["manual_verdict"])
+                updates.extend(["needs_review = 0", "review_confirmed = 1", "confirmed_verdict = ?"])
+                params.append(cur_v)
+            else:
+                updates.extend(["needs_review = 1", "review_confirmed = 0", "confirmed_verdict = ''"])
+                if not _safe_json_list(qrow["review_reasons"]):
+                    updates.append("review_reasons = ?")
+                    params.append(json.dumps(["已退回待人工复核"], ensure_ascii=False))
         if teacher_note is not None:
             updates.append("teacher_note = ?")
             params.append(str(teacher_note))
@@ -3364,8 +3552,9 @@ def get_homework_analytics(subject: str = "") -> dict:
 
         papers = conn.execute(
             f"""
-            SELECT id, title, subject, total_questions, correct_count, partial_count,
-                   wrong_count, blank_count, accuracy_rate, weak_points, created_at, graded_at
+            SELECT id, title, subject, total_questions, judged_count, needs_review_count,
+                   correct_count, partial_count, wrong_count, blank_count, accuracy_rate,
+                   weak_points, created_at, graded_at
             FROM homework_papers
             {where}
             ORDER BY COALESCE(graded_at, created_at) ASC, id ASC
@@ -3380,23 +3569,29 @@ def get_homework_analytics(subject: str = "") -> dict:
         }
         weak_counter: Counter = Counter()
         papers_with_q_kps: set[int] = set()
+        papers_with_judged_mistakes: set[int] = set()
 
         if paper_ids:
             ph = ",".join("?" for _ in paper_ids)
             q_rows = conn.execute(
                 f"""
-                SELECT paper_id, question_type, verdict, manual_verdict, knowledge_points
+                SELECT paper_id, question_type, verdict, manual_verdict,
+                       needs_review, review_confirmed, knowledge_points
                 FROM homework_paper_questions
                 WHERE paper_id IN ({ph})
                 """,
                 paper_ids,
             ).fetchall()
             for qr in q_rows:
+                # 待复核题未确认前不计入题型统计和薄弱点
+                if _is_question_pending_review(qr):
+                    continue
                 qt = qr["question_type"] if qr["question_type"] in by_type else "solution"
                 ev = _effective_verdict(qr["verdict"], qr["manual_verdict"])
                 by_type[qt]["total"] += 1
                 by_type[qt][ev] += 1
                 if ev in ("wrong", "partial"):
+                    papers_with_judged_mistakes.add(qr["paper_id"])
                     kps = [
                         str(kp or "").strip()
                         for kp in _safe_json_list(qr["knowledge_points"])
@@ -3407,10 +3602,10 @@ def get_homework_analytics(subject: str = "") -> dict:
                         for name in kps:
                             weak_counter[name] += 1
 
-        # 仅当某份作业卷的错题/半对题没有任何知识点标签时，才回退使用卷级 weak_points 兜底，
-        # 避免同一考点在卷级总结和题目级标签里被重复计数
+        # 仅当某份作业卷存在已确认的错题/半对题且均无知识点标签时，才回退使用卷级 weak_points 兜底，
+        # 既避免重复计数，也避免把待复核题带出的薄弱点计入统计
         for p in papers:
-            if p["id"] in papers_with_q_kps:
+            if p["id"] in papers_with_q_kps or p["id"] not in papers_with_judged_mistakes:
                 continue
             for wp in _safe_json_list(p["weak_points"]):
                 name = str(wp or "").strip()
@@ -3426,18 +3621,25 @@ def get_homework_analytics(subject: str = "") -> dict:
             )
 
     paper_count = len(papers)
-    total_questions = sum(r["total_questions"] or 0 for r in papers)
+    total_questions = sum(
+        max(0, (r["total_questions"] or 0) - (r["needs_review_count"] or 0))
+        for r in papers
+    )
     total_correct = sum(r["correct_count"] or 0 for r in papers)
     total_partial = sum(r["partial_count"] or 0 for r in papers)
-    # 按题数加权的综合正确率（避免 1 题卷和 50 题卷等权）
+    # 按已判题数加权的综合正确率（避免 1 题卷和 50 题卷等权，且排除待复核题）
     avg_accuracy = (
         round(((total_correct + 0.5 * total_partial) / total_questions) * 100.0, 1)
         if total_questions > 0
         else 0.0
     )
+    judged_papers = [
+        r for r in papers
+        if max(0, (r["total_questions"] or 0) - (r["needs_review_count"] or 0)) > 0
+    ]
     paper_avg_accuracy = (
-        round(sum(r["accuracy_rate"] or 0.0 for r in papers) / paper_count, 1)
-        if paper_count > 0
+        round(sum(r["accuracy_rate"] or 0.0 for r in judged_papers) / len(judged_papers), 1)
+        if judged_papers
         else 0.0
     )
     trend = [
@@ -3448,6 +3650,8 @@ def get_homework_analytics(subject: str = "") -> dict:
             "date": str(r["graded_at"] or r["created_at"] or "")[:10],
             "accuracy_rate": r["accuracy_rate"] or 0.0,
             "total_questions": r["total_questions"] or 0,
+            "judged_count": max(0, (r["total_questions"] or 0) - (r["needs_review_count"] or 0)),
+            "needs_review_count": r["needs_review_count"] or 0,
             "correct_count": r["correct_count"] or 0,
             "partial_count": r["partial_count"] or 0,
             "wrong_count": r["wrong_count"] or 0,

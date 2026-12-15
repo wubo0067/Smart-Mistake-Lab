@@ -2403,6 +2403,21 @@ def extract_text_from_response(data: dict, api_url: str) -> str:
     return ""
 
 
+def is_response_truncated(data: dict, api_url: str) -> bool:
+    """判断三类协议的模型响应是否因达到最大输出 token 而被截断。"""
+    if not isinstance(data, dict):
+        return False
+    proto = detect_protocol(api_url)
+    if proto == PROTOCOL_ANTHROPIC:
+        return str(data.get("stop_reason") or "").strip().lower() == "max_tokens"
+    if proto == PROTOCOL_OLLAMA:
+        return str(data.get("done_reason") or "").strip().lower() == "length"
+    choices = data.get("choices") or []
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        return str(choices[0].get("finish_reason") or "").strip().lower() == "length"
+    return False
+
+
 IMAGE_UNSUPPORTED_HINT = (
     "当前 AI 服务不接受图片输入（image_url），无法完成图片题目提取。"
     "请把「图片题目提取」对应的模型（IMAGE_ANALYSIS_AI_MODEL）换成支持视觉输入的模型"

@@ -20,18 +20,21 @@ import {
 } from 'lucide-react';
 import {
   VERDICT_META,
+  BASIS_META,
   QUESTION_TYPE_META,
   STEP_STATUS_META,
   buildDefaultPaperTitle,
   movePageItem,
   formatTeacherCommentSections,
   summarizeQuestionsByPage,
+  formatHomeworkAccuracyDisplay,
 } from '../utils/homeworkGrading.js';
 import { HomeworkCropImportModal } from './HomeworkCropImportModal.jsx';
 
 const MAX_HW_PAGES = 20;
 const MAX_HW_LONG_SIDE = 2200;
 const MAX_HW_RAW_BYTES = 2 * 1024 * 1024;
+const MAX_HW_REF_CHARS = 8000;
 
 function readFileAsDataUrl(file) {
   return new Promise((resolve, reject) => {
@@ -130,6 +133,8 @@ export function HomeworkGradingTab({
   const [formSubject, setFormSubject] = useState(activeSubject || subjectList[0] || '数学');
   const [formTitle, setFormTitle] = useState(() => buildDefaultPaperTitle(activeSubject || '数学'));
   const [titleTouched, setTitleTouched] = useState(false);
+  const [formReference, setFormReference] = useState('');
+  const [formRefOpen, setFormRefOpen] = useState(false);
   const [draftPages, setDraftPages] = useState([]); // { id, data_url, file_name, rotation }
   const [grading, setGrading] = useState(false);
   const [formError, setFormError] = useState('');
@@ -144,7 +149,10 @@ export function HomeworkGradingTab({
   const [pageRotation, setPageRotation] = useState(0);
   const [activeQId, setActiveQId] = useState(null);
   const [pageScope, setPageScope] = useState('current_page'); // 'current_page' | 'all_pages'
-  const [qFilter, setQFilter] = useState('all'); // 'all' | 'wrong_only' | 'choice' | 'blank' | 'solution'
+  const [qFilter, setQFilter] = useState('all'); // 'all' | 'wrong_only' | 'needs_review' | 'choice' | 'blank' | 'solution'
+  const [refDraft, setRefDraft] = useState('');
+  const [refOpen, setRefOpen] = useState(false);
+  const [savingRef, setSavingRef] = useState(false);
   const [regrading, setRegrading] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [cropTargetQ, setCropTargetQ] = useState(null);
@@ -188,6 +196,8 @@ export function HomeworkGradingTab({
       setActiveQId(null);
       setPageScope('current_page');
       setQFilter('all');
+      setRefDraft(p?.grading_reference || '');
+      setRefOpen(Boolean(p?.grading_reference));
       setView('detail');
     } catch (e) {
       flash(`读取作业卷详情失败：${e.message}`);
@@ -283,6 +293,10 @@ export function HomeworkGradingTab({
       setFormError('请先上传或 Ctrl+V 粘贴至少 1 张作业卷图片');
       return;
     }
+    if (formReference.trim().length > MAX_HW_REF_CHARS) {
+      setFormError(`参考答案/评分细则最多支持 ${MAX_HW_REF_CHARS} 字，请精简后再批改`);
+      return;
+    }
     setGrading(true);
     setFormError('');
     try {
@@ -295,6 +309,7 @@ export function HomeworkGradingTab({
       const res = await API.createAndGradeHomework({
         subject: formSubject,
         title: formTitle.trim() || buildDefaultPaperTitle(formSubject),
+        grading_reference: formReference.trim(),
         pages: pagesPayload,
       });
       await loadPapers();
@@ -304,7 +319,11 @@ export function HomeworkGradingTab({
         setActivePageIdx(res.paper.pages?.[0]?.page_index || 1);
         setPageScope('current_page');
         setQFilter('all');
+        setRefDraft(res.paper.grading_reference || '');
+        setRefOpen(Boolean(res.paper.grading_reference));
         setDraftPages([]);
+        setFormReference('');
+        setFormRefOpen(false);
         setTitleTouched(false);
         setFormTitle(buildDefaultPaperTitle(formSubject));
         setView('detail');
@@ -342,6 +361,49 @@ export function HomeworkGradingTab({
       }
     } finally {
       setRegrading(false);
+    }
+  }
+
+  async function handleSaveReference(andRegrade = false) {
+    if (!paperDetail) return;
+    if (refDraft.trim().length > MAX_HW_REF_CHARS) {
+      flash(`参考材料最多支持 ${MAX_HW_REF_CHARS} 字`);
+      return;
+    }
+    setSavingRef(true);
+    try {
+      const res = await API.updateHomeworkPaper(paperDetail.id, {
+        grading_reference: refDraft.trim(),
+      });
+      if (res.paper) {
+        setPaperDetail(res.paper);
+        setRefDraft(res.paper.grading_reference || '');
+      }
+      await loadPapers();
+      if (andRegrade) {
+        setSavingRef(false);
+        await handleRegrade();
+        return;
+      }
+      flash('已保存参考答案/评分细则');
+    } catch (e) {
+      flash(`保存参考材料失败：${e.message}`);
+    } finally {
+      setSavingRef(false);
+    }
+  }
+
+  async function handleConfirmReview(questionId) {
+    if (!paperDetail) return;
+    try {
+      const res = await API.updateHomeworkQuestion(paperDetail.id, questionId, {
+        confirm_review: true,
+      });
+      setPaperDetail(res.paper);
+      await loadPapers();
+      flash('✓ 已确认本题判定并计入正确率');
+    } catch (e) {
+      flash(`确认失败：${e.message}`);
     }
   }
 
@@ -409,10 +471,23 @@ export function HomeworkGradingTab({
     return allPaperQuestions;
   }, [allPaperQuestions, pageScope, activePageIdx]);
 
+  const scopedNeedsReviewCount = useMemo(
+    () =>
+      scopedQuestions.filter((q) =>
+        Boolean(q.pending_review ?? (q.needs_review && !q.review_confirmed && !q.manual_verdict))
+      ).length,
+    [scopedQuestions]
+  );
+
   const filteredQuestions = useMemo(() => {
     if (qFilter === 'all') return scopedQuestions;
     if (qFilter === 'wrong_only') {
       return scopedQuestions.filter((q) => q.effective_verdict === 'wrong' || q.effective_verdict === 'partial');
+    }
+    if (qFilter === 'needs_review') {
+      return scopedQuestions.filter((q) =>
+        Boolean(q.pending_review ?? (q.needs_review && !q.review_confirmed && !q.manual_verdict))
+      );
     }
     return scopedQuestions.filter((q) => q.question_type === qFilter);
   }, [scopedQuestions, qFilter]);
@@ -583,6 +658,9 @@ export function HomeworkGradingTab({
                     {p.status === 'done' && (
                       <span className="ps-muted">{p.total_questions} 题</span>
                     )}
+                    {p.status === 'done' && (p.needs_review_count || 0) > 0 && (
+                      <span className="hw-vchip review">{p.needs_review_count} 待复核</span>
+                    )}
                     {p.status === 'error' && (
                       <span style={{ color: 'var(--margin)', fontWeight: 700 }}>失败</span>
                     )}
@@ -592,7 +670,7 @@ export function HomeworkGradingTab({
                       <div className="ps-progress-bar">
                         <div className="ps-progress-fill" style={{ width: `${p.accuracy_rate}%` }} />
                       </div>
-                      <span className="ps-progress-text">{p.accuracy_rate}%</span>
+                      <span className="ps-progress-text">{formatHomeworkAccuracyDisplay(p)}</span>
                     </div>
                   ) : (
                     <div className="ps-set-card-date">{String(p.created_at || '').slice(5, 16)}</div>
@@ -651,6 +729,37 @@ export function HomeworkGradingTab({
                     placeholder="例如：八上数学二次函数周练"
                   />
                 </div>
+              </div>
+
+              <div className="hw-ref-box">
+                <button
+                  type="button"
+                  className="hw-ref-toggle"
+                  onClick={() => setFormRefOpen((v) => !v)}
+                >
+                  <span>📋 参考答案 / 评分细则 / 年级说明（可选，提供后以教师材料为准）</span>
+                  <span className="ps-muted">{formRefOpen ? '收起' : formReference ? `已填 ${formReference.length} 字` : '展开填写'}</span>
+                </button>
+                {formRefOpen && (
+                  <>
+                    <textarea
+                      className="hw-ref-textarea"
+                      value={formReference}
+                      onChange={(e) => setFormReference(e.target.value)}
+                      placeholder="例如：八年级上册；第3题标准答案选C（2分）；解答题15(2)漏写单位不扣分，未检验增根扣一半…"
+                    />
+                    <div className="hw-ref-foot">
+                      <span className={'hw-ref-count' + (formReference.trim().length > MAX_HW_REF_CHARS ? ' over' : '')}>
+                        {formReference.trim().length} / {MAX_HW_REF_CHARS} 字（未填写时将标注为「AI 自解」）
+                      </span>
+                      {formReference && (
+                        <button type="button" className="btn-ghost ps-btn-xs" onClick={() => setFormReference('')}>
+                          清空
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
 
               <div
@@ -825,6 +934,52 @@ export function HomeworkGradingTab({
                 </div>
               )}
 
+              <div className="hw-ref-box">
+                <button
+                  type="button"
+                  className="hw-ref-toggle"
+                  onClick={() => setRefOpen((v) => !v)}
+                >
+                  <span>📋 教师参考答案与评分细则（重批自动复用）</span>
+                  <span className="ps-muted">
+                    {refOpen ? '收起' : paperDetail.grading_reference ? `已配置 ${paperDetail.grading_reference.length} 字` : '未配置（当前全卷按 AI 自解）'}
+                  </span>
+                </button>
+                {refOpen && (
+                  <>
+                    <textarea
+                      className="hw-ref-textarea"
+                      value={refDraft}
+                      onChange={(e) => setRefDraft(e.target.value)}
+                      placeholder="填写参考答案、分步评分标准或年级/格式规定（最多 8000 字），保存后可重新批改复核…"
+                    />
+                    <div className="hw-ref-foot">
+                      <span className={'hw-ref-count' + (refDraft.trim().length > MAX_HW_REF_CHARS ? ' over' : '')}>
+                        {refDraft.trim().length} / {MAX_HW_REF_CHARS} 字
+                      </span>
+                      <div style={{ display: 'inline-flex', gap: 8 }}>
+                        <button
+                          type="button"
+                          className="btn-ghost ps-btn-xs"
+                          disabled={savingRef || refDraft.trim().length > MAX_HW_REF_CHARS}
+                          onClick={() => handleSaveReference(false)}
+                        >
+                          {savingRef ? '保存中…' : '保存参考材料'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-primary ps-btn-xs"
+                          disabled={savingRef || regrading || refDraft.trim().length > MAX_HW_REF_CHARS}
+                          onClick={() => handleSaveReference(true)}
+                        >
+                          保存并重新批改
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+
               <div className="hw-detail-split">
                 {/* 左侧：原卷多图对照器 */}
                 <div className="hw-pages-col">
@@ -834,11 +989,13 @@ export function HomeworkGradingTab({
                       const pTotal = pStat?.total || 0;
                       const dotCls = pStat?.wrongCount > 0
                         ? 'wrong'
-                        : pStat?.partialCount > 0
-                          ? 'partial'
-                          : pTotal > 0
-                            ? 'ok'
-                            : 'none';
+                        : pStat?.needsReviewCount > 0
+                          ? 'review'
+                          : pStat?.partialCount > 0
+                            ? 'partial'
+                            : pTotal > 0
+                              ? 'ok'
+                              : 'none';
                       return (
                         <button
                           key={pg.page_index}
@@ -847,7 +1004,7 @@ export function HomeworkGradingTab({
                           onClick={() => { setActivePageIdx(pg.page_index); setPageRotation(0); }}
                           title={
                             pTotal > 0
-                              ? `第 ${pg.page_index} 页：共 ${pTotal} 题（错 ${pStat.wrongCount}，半对 ${pStat.partialCount}）`
+                              ? `第 ${pg.page_index} 页：共 ${pTotal} 题（错 ${pStat.wrongCount}，半对 ${pStat.partialCount}，待复核 ${pStat.needsReviewCount || 0}）`
                               : `第 ${pg.page_index} 页`
                           }
                         >
@@ -937,20 +1094,27 @@ export function HomeworkGradingTab({
                     <div className="hw-summary-card">
                       <div className="hw-summary-stats">
                         <div className="hw-acc-ring">
-                          <strong>{paperDetail.accuracy_rate}%</strong>
-                          <span>正确率</span>
+                          <strong>{formatHomeworkAccuracyDisplay(paperDetail)}</strong>
+                          <span>
+                            {(paperDetail.judged_count ?? (paperDetail.total_questions - (paperDetail.needs_review_count || 0))) > 0 || (paperDetail.needs_review_count || 0) === 0
+                              ? '正确率'
+                              : '需人工复核'}
+                          </span>
                         </div>
                         <div className="hw-count-chips">
                           <span className="hw-vchip correct">✅ {paperDetail.correct_count}</span>
                           <span className="hw-vchip partial">⚠️ {paperDetail.partial_count}</span>
                           <span className="hw-vchip wrong">❌ {paperDetail.wrong_count}</span>
                           <span className="hw-vchip blank">⚪ {paperDetail.blank_count}</span>
+                          {(paperDetail.needs_review_count || 0) > 0 && (
+                            <span className="hw-vchip review">🧐 待复核 {paperDetail.needs_review_count}</span>
+                          )}
                         </div>
-                        {paperDetail.blank_count > 0 && (
-                          <span className="hw-blank-hint">
-                            （正确率按全卷 {paperDetail.total_questions} 题计算，含 {paperDetail.blank_count} 题未作答）
-                          </span>
-                        )}
+                        <span className="hw-blank-hint">
+                          已判 {paperDetail.judged_count ?? Math.max(0, (paperDetail.total_questions || 0) - (paperDetail.needs_review_count || 0))} 题
+                          {(paperDetail.needs_review_count || 0) > 0 ? ` · 待复核 ${paperDetail.needs_review_count} 题（确认前不计入正确率与薄弱点）` : ''}
+                          {paperDetail.blank_count > 0 ? ` · 含 ${paperDetail.blank_count} 题未作答` : ''}
+                        </span>
                       </div>
                       {commentSections.length > 0 && (
                         <div className="hw-teacher-comment">
@@ -1013,6 +1177,9 @@ export function HomeworkGradingTab({
                     {[
                       { id: 'all', label: `全部 (${scopedQuestions.length})` },
                       { id: 'wrong_only', label: `错题与半对 (${scopedWrongOrPartialCount})` },
+                      ...(scopedNeedsReviewCount > 0 || (paperDetail?.needs_review_count || 0) > 0
+                        ? [{ id: 'needs_review', label: `待复核 (${scopedNeedsReviewCount})` }]
+                        : []),
                       { id: 'choice', label: '选择题' },
                       { id: 'blank', label: '填空题' },
                       { id: 'solution', label: '解答题' },
@@ -1030,7 +1197,12 @@ export function HomeworkGradingTab({
 
                   <div className="hw-q-list">
                     {filteredQuestions.map((q) => {
-                      const vm = VERDICT_META[q.effective_verdict] || VERDICT_META.wrong;
+                      const isPendingReview = Boolean(
+                        q.pending_review ?? (q.needs_review && !q.review_confirmed && !q.manual_verdict)
+                      );
+                      const fallbackVerdict = q.effective_verdict || q.manual_verdict || q.verdict || 'partial';
+                      const vm = VERDICT_META[fallbackVerdict] || VERDICT_META.wrong;
+                      const basisMeta = BASIS_META[q.basis] || BASIS_META.ai;
                       const isActive = q.id === activeQId;
                       return (
                         <div
@@ -1039,7 +1211,7 @@ export function HomeworkGradingTab({
                             if (el) questionCardRefs.current[q.id] = el;
                             else delete questionCardRefs.current[q.id];
                           }}
-                          className={`hw-q-card ${vm.cls}${isActive ? ' active' : ''}`}
+                          className={`hw-q-card ${isPendingReview ? 'review' : vm.cls}${isActive ? ' active' : ''}`}
                           onClick={() => {
                             setActiveQId(q.id);
                             if (Number(activePageIdx) !== Number(q.page_index)) {
@@ -1053,10 +1225,17 @@ export function HomeworkGradingTab({
                             <span className="hw-q-no">第 {q.question_no} 题</span>
                             <span className="hw-q-type">{QUESTION_TYPE_META[q.question_type] || '解答题'}</span>
                             <span className="ps-muted">第 {q.page_index} 页</span>
-                            <span className={`hw-verdict-badge ${vm.cls}`}>
-                              {vm.icon} {vm.label}
-                              {q.manual_verdict ? '（已改判）' : ''}
-                            </span>
+                            <span className={`hw-basis-badge ${basisMeta.cls}`}>{basisMeta.label}</span>
+                            {isPendingReview ? (
+                              <span className="hw-verdict-badge review">
+                                🧐 待复核（暂定：{vm.label}）
+                              </span>
+                            ) : (
+                              <span className={`hw-verdict-badge ${vm.cls}`}>
+                                {vm.icon} {vm.label}
+                                {q.manual_verdict ? '（已改判）' : q.review_confirmed ? '（已确认）' : ''}
+                              </span>
+                            )}
                             <div className="hw-q-head-right" onClick={(e) => e.stopPropagation()}>
                               {q.imported_file_path ? (
                                 <span className="hw-imported-badge">
@@ -1067,8 +1246,9 @@ export function HomeworkGradingTab({
                                   <button
                                     type="button"
                                     className="hw-import-btn"
-                                    onClick={() => setCropTargetQ(q)}
-                                    title="拖框裁图或整页收入错题库"
+                                    disabled={isPendingReview}
+                                    onClick={() => !isPendingReview && setCropTargetQ(q)}
+                                    title={isPendingReview ? '请先确认或改判本题后再收入错题库' : '拖框裁图或整页收入错题库'}
                                   >
                                     <Inbox size={12} /> 收入错题库
                                   </button>
@@ -1076,6 +1256,27 @@ export function HomeworkGradingTab({
                               )}
                             </div>
                           </div>
+
+                          {isPendingReview && (
+                            <div className="hw-review-banner" onClick={(e) => e.stopPropagation()}>
+                              <div>
+                                <strong>🧐 本题需人工复核</strong>（暂未计入正确率与薄弱点，可在右下角直接改判或确认）：
+                                {Array.isArray(q.review_reasons) && q.review_reasons.length > 0 && (
+                                  <ul>
+                                    {q.review_reasons.map((r, i) => <li key={i}>{r}</li>)}
+                                  </ul>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                className="hw-confirm-btn"
+                                onClick={() => handleConfirmReview(q.id)}
+                                title={`采纳暂定判定「${vm.label}」并计入统计`}
+                              >
+                                ✓ 确认此判定
+                              </button>
+                            </div>
+                          )}
 
                           {q.stem_excerpt && (
                             <div className="hw-q-stem">
@@ -1085,14 +1286,23 @@ export function HomeworkGradingTab({
 
                           <div className="hw-ans-compare">
                             <div><strong>学生作答：</strong><span>{q.student_answer || '（未作答）'}</span></div>
-                            <div><strong>标准答案：</strong><span>{q.standard_answer || '—'}</span></div>
+                            <div>
+                              <strong>标准答案：</strong>
+                              <span>{q.standard_answer || '—'}</span>
+                              <span className="hw-ans-basis-hint">
+                                （{q.basis === 'reference' ? '教师提供' : q.basis === 'mixed' ? '混合依据' : 'AI 推导'}）
+                              </span>
+                              {q.reference_excerpt && (
+                                <div className="hw-ref-excerpt">依据片段：{q.reference_excerpt}</div>
+                              )}
+                            </div>
                           </div>
 
                           {Array.isArray(q.step_checks) && q.step_checks.length > 0 && (
                             <div className="hw-steps-box">
                               <div className="hw-sub-label">步骤逐行核查</div>
                               {q.step_checks.map((sc, sIdx) => {
-                                const sm = STEP_STATUS_META[sc.status] || STEP_STATUS_META.ok;
+                                const sm = STEP_STATUS_META[sc.status] || STEP_STATUS_META.unknown;
                                 return (
                                   <div key={sIdx} className={`hw-step-row ${sm.cls}`}>
                                     <span className="hw-step-icon">{sm.icon}</span>

@@ -1534,7 +1534,7 @@ def _save_homework_pages_sync(
     for idx, item in enumerate(pages_input, start=1):
         data_url = item.get("data_url") if isinstance(item, dict) else ""
         orig_name = item.get("file_name") if isinstance(item, dict) else f"page_{idx:02d}.png"
-        img_bytes, ext = _decode_data_url_image(data_url, "png")
+        img_bytes, ext = _decode_data_url_image(str(data_url or ""), "png")
         fname = f"page_{idx:02d}.{ext}"
         abs_path = os.path.join(folder_abs, fname)
         with open(abs_path, "wb") as f:
@@ -1555,6 +1555,12 @@ def _save_homework_pages_sync(
 async def api_create_and_grade_homework(data: dict):
     subject = (data.get("subject") or "数学").strip()
     title = (data.get("title") or "").strip() or f"{subject}作业卷 · {datetime.now().strftime('%m-%d')}"
+    grading_reference = str(data.get("grading_reference") or "").strip()
+    if len(grading_reference) > db.HOMEWORK_REFERENCE_MAX_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"参考答案/评分细则最多支持 {db.HOMEWORK_REFERENCE_MAX_CHARS} 字，请精简后重试",
+        )
     pages_input = data.get("pages") or []
     if not isinstance(pages_input, list) or len(pages_input) == 0:
         raise HTTPException(status_code=400, detail="请至少上传或粘贴 1 张作业卷图片")
@@ -1565,7 +1571,11 @@ async def api_create_and_grade_homework(data: dict):
     os.makedirs(hw_dir, exist_ok=True)
 
     # 先创建主记录获取 paper_id，便于整卷目录命名唯一且按科目分层
-    paper = db.create_homework_paper(title=title, subject=subject)
+    paper = db.create_homework_paper(
+        title=title,
+        subject=subject,
+        grading_reference=grading_reference,
+    )
     paper_id = paper["id"]
     safe_subj = _sanitize_hw_segment(subject, "数学")
     safe_title = _sanitize_hw_segment(title, f"paper_{paper_id}")
@@ -1597,7 +1607,11 @@ async def api_create_and_grade_homework(data: dict):
     lock = _get_homework_paper_lock(paper_id)
     async with lock:
         try:
-            result = await grade_homework_pages(page_files_for_ai, subject=subject)
+            result = await grade_homework_pages(
+                page_files_for_ai,
+                subject=subject,
+                grading_reference=grading_reference,
+            )
             detail = db.save_homework_grading_result(
                 paper_id=paper_id,
                 questions=result["questions"],
@@ -1615,6 +1629,22 @@ async def api_create_and_grade_homework(data: dict):
 @app.get("/api/homework/papers/{paper_id}")
 def api_get_homework_paper(paper_id: int):
     detail = db.get_homework_paper_detail(paper_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="作业卷不存在")
+    return {"paper": detail}
+
+
+@app.put("/api/homework/papers/{paper_id}")
+def api_update_homework_paper(paper_id: int, data: dict):
+    try:
+        if "grading_reference" in data:
+            detail = db.update_homework_paper_reference(
+                paper_id, data.get("grading_reference") or ""
+            )
+        else:
+            detail = db.get_homework_paper_detail(paper_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if detail is None:
         raise HTTPException(status_code=404, detail="作业卷不存在")
     return {"paper": detail}
@@ -1638,7 +1668,11 @@ async def api_regrade_homework_paper(paper_id: int):
 
     async with lock:
         try:
-            result = await grade_homework_pages(page_files, subject=detail["subject"])
+            result = await grade_homework_pages(
+                page_files,
+                subject=detail["subject"],
+                grading_reference=detail.get("grading_reference") or "",
+            )
             updated = db.save_homework_grading_result(
                 paper_id=paper_id,
                 questions=result["questions"],
@@ -1661,6 +1695,7 @@ def api_update_homework_question(paper_id: int, question_id: int, data: dict):
             question_id=question_id,
             manual_verdict=data.get("manual_verdict") if "manual_verdict" in data else None,
             teacher_note=data.get("teacher_note") if "teacher_note" in data else None,
+            confirm_review=bool(data.get("confirm_review")) if "confirm_review" in data else None,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

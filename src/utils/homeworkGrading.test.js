@@ -8,6 +8,9 @@ import {
   movePageItem,
   formatTeacherCommentSections,
   summarizeQuestionsByPage,
+  BASIS_META,
+  STEP_STATUS_META,
+  formatHomeworkAccuracyDisplay,
 } from './homeworkGrading.js';
 
 test('buildDefaultPaperTitle and computeHomeworkAccuracy return expected formats', () => {
@@ -75,16 +78,31 @@ test('summarizeQuestionsByPage aggregates counts and statuses per page', () => {
       { page_index: 1, effective_verdict: 'correct' },
       { page_index: 1, effective_verdict: 'partial' },
       { page_index: 2, effective_verdict: 'wrong' },
+      { page_index: 2, needs_review: true, verdict: 'wrong' },
     ],
     [{ page_index: 1 }, { page_index: 2 }, { page_index: 3 }]
   );
   assert.deepEqual(map.get(1), {
-    pageIndex: 1, total: 2, correctCount: 1, partialCount: 1, wrongCount: 0, blankCount: 0,
+    pageIndex: 1, total: 2, correctCount: 1, partialCount: 1, wrongCount: 0, blankCount: 0, needsReviewCount: 0,
   });
   assert.deepEqual(map.get(2), {
-    pageIndex: 2, total: 1, correctCount: 0, partialCount: 0, wrongCount: 1, blankCount: 0,
+    pageIndex: 2, total: 2, correctCount: 0, partialCount: 0, wrongCount: 1, blankCount: 0, needsReviewCount: 1,
   });
   assert.deepEqual(map.get(3), {
-    pageIndex: 3, total: 0, correctCount: 0, partialCount: 0, wrongCount: 0, blankCount: 0,
+    pageIndex: 3, total: 0, correctCount: 0, partialCount: 0, wrongCount: 0, blankCount: 0, needsReviewCount: 0,
   });
+});
+
+test('formatHomeworkAccuracyDisplay and BASIS_META expose clear review states', () => {
+  assert.equal(BASIS_META.reference.label, '教师依据');
+  assert.equal(BASIS_META.ai.label, 'AI 自解');
+  assert.deepEqual(STEP_STATUS_META.unknown, { icon: '?', label: '待核查', cls: 'unknown' });
+  assert.equal(
+    formatHomeworkAccuracyDisplay({ total_questions: 2, judged_count: 0, needs_review_count: 2, accuracy_rate: 0 }),
+    '待复核'
+  );
+  assert.equal(
+    formatHomeworkAccuracyDisplay({ total_questions: 4, judged_count: 3, needs_review_count: 1, accuracy_rate: 83.3 }),
+    '83.3%'
+  );
 });

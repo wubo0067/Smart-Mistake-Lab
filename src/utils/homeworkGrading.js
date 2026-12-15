@@ -13,6 +13,24 @@ export const VERDICT_META = {
   blank: { label: '未作答', icon: '⚪', cls: 'blank' },
 };
 
+export const BASIS_META = {
+  reference: { label: '教师依据', cls: 'reference' },
+  mixed: { label: '混合依据', cls: 'mixed' },
+  ai: { label: 'AI 自解', cls: 'ai' },
+};
+
+export function formatHomeworkAccuracyDisplay(paper) {
+  if (!paper || typeof paper !== 'object') return '0%';
+  const total = Number(paper.total_questions) || 0;
+  const review = Number(paper.needs_review_count) || 0;
+  const judged =
+    paper.judged_count !== undefined && paper.judged_count !== null
+      ? Number(paper.judged_count) || 0
+      : Math.max(0, total - review);
+  if (judged <= 0 && review > 0) return '待复核';
+  return `${paper.accuracy_rate ?? 0}%`;
+}
+
 export const QUESTION_TYPE_META = {
   choice: '选择题',
   blank: '填空题',
@@ -23,6 +41,7 @@ export const STEP_STATUS_META = {
   ok: { icon: '✓', label: '正确', cls: 'ok' },
   error: { icon: '✗', label: '出错', cls: 'error' },
   missing: { icon: '!', label: '漏步', cls: 'missing' },
+  unknown: { icon: '?', label: '待核查', cls: 'unknown' },
 };
 
 export function buildDefaultPaperTitle(subject, now = new Date()) {
@@ -188,6 +207,7 @@ export function summarizeQuestionsByPage(questions = [], pages = []) {
       partialCount: 0,
       wrongCount: 0,
       blankCount: 0,
+      needsReviewCount: 0,
     });
   }
   for (const q of questions || []) {
@@ -200,10 +220,18 @@ export function summarizeQuestionsByPage(questions = [], pages = []) {
         partialCount: 0,
         wrongCount: 0,
         blankCount: 0,
+        needsReviewCount: 0,
       });
     }
     const stat = map.get(pidx);
     stat.total += 1;
+    const pendingReview = Boolean(
+      q?.pending_review ?? (q?.needs_review && !q?.review_confirmed && !q?.manual_verdict)
+    );
+    if (pendingReview) {
+      stat.needsReviewCount += 1;
+      continue;
+    }
     const ev = q?.effective_verdict || q?.manual_verdict || q?.verdict || 'wrong';
     if (ev === 'correct') stat.correctCount += 1;
     else if (ev === 'partial') stat.partialCount += 1;
