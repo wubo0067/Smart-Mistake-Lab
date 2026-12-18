@@ -1553,7 +1553,9 @@ def _save_homework_pages_sync(
 
 @app.post("/api/homework/papers")
 async def api_create_and_grade_homework(data: dict):
-    subject = (data.get("subject") or "数学").strip()
+    subject = str(data.get("subject") or "").strip()
+    if not subject:
+        raise HTTPException(status_code=400, detail="请先选择作业卷所属科目")
     title = (data.get("title") or "").strip() or f"{subject}作业卷 · {datetime.now().strftime('%m-%d')}"
     grading_reference = str(data.get("grading_reference") or "").strip()
     if len(grading_reference) > db.HOMEWORK_REFERENCE_MAX_CHARS:

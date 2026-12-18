@@ -759,6 +759,16 @@ class TestHomeworkGrading(unittest.TestCase):
         ):
             client = TestClient(server.app)
 
+            # 拒绝未选科目或空白科目（不能静默回退成数学）
+            for missing_subj_payload in (
+                {"title": "无科目测试", "pages": [{"data_url": png_data_url}]},
+                {"subject": "   ", "title": "空白科目测试", "pages": [{"data_url": png_data_url}]},
+            ):
+                r_no_subj = client.post("/api/homework/papers", json=missing_subj_payload)
+                self.assertEqual(r_no_subj.status_code, 400)
+                self.assertIn("科目", r_no_subj.json().get("detail", ""))
+            self.assertEqual(db.list_homework_papers(), [])
+
             # P1-5: 拒绝伪造的非法图片载荷
             bad_b64 = "data:image/png;base64," + base64.b64encode(b"not-an-image").decode("ascii")
             r_bad = client.post(

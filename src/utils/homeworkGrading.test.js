@@ -11,13 +11,24 @@ import {
   BASIS_META,
   STEP_STATUS_META,
   formatHomeworkAccuracyDisplay,
+  canStartHomeworkGrading,
 } from './homeworkGrading.js';
 
 test('buildDefaultPaperTitle and computeHomeworkAccuracy return expected formats', () => {
   const now = new Date(2026, 11, 13);
   assert.equal(buildDefaultPaperTitle('物理', now), '物理作业卷 · 12-13');
+  assert.equal(buildDefaultPaperTitle('', now), '');
+  assert.equal(buildDefaultPaperTitle('   ', now), '');
   assert.equal(computeHomeworkAccuracy({ correct: 0, partial: 0, total: 0 }), 0);
   assert.equal(computeHomeworkAccuracy({ correct: 2, partial: 1, total: 4 }), 62.5);
+});
+
+test('canStartHomeworkGrading requires explicit subject, at least one page, and non-grading state', () => {
+  assert.equal(canStartHomeworkGrading({ subject: '', pageCount: 2, grading: false }), false);
+  assert.equal(canStartHomeworkGrading({ subject: '   ', pageCount: 2, grading: false }), false);
+  assert.equal(canStartHomeworkGrading({ subject: '物理', pageCount: 0, grading: false }), false);
+  assert.equal(canStartHomeworkGrading({ subject: '物理', pageCount: 2, grading: true }), false);
+  assert.equal(canStartHomeworkGrading({ subject: '物理', pageCount: 2, grading: false }), true);
 });
 
 test('buildMistakeSummaryFromGradedQuestion emits 3-part compatible summary', () => {

@@ -4810,8 +4810,26 @@ const CSS = `
   font-size: 12px; color: var(--ink-soft); max-width: 380px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.mnb .hw-dir-chip.pending {
+  border-style: dashed; color: var(--kb-warn-text);
+  background: var(--kb-warn-bg); border-color: var(--kb-warn-border);
+}
 .mnb .hw-link-btn { border: none; background: transparent; color: var(--accent-2-ink); cursor: pointer; padding: 2px; display: inline-flex; }
 .mnb .hw-form-grid { display: grid; grid-template-columns: 1fr 1.2fr; gap: 14px; }
+.mnb .hw-subject-row {
+  padding: 8px 10px; border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  transition: background-color .16s var(--ease-out), border-color .16s var(--ease-out);
+}
+.mnb .hw-subject-row.unselected {
+  background: var(--kb-warn-bg); border-color: var(--kb-warn-border);
+}
+.mnb .hw-required-pill {
+  display: inline-flex; align-items: center; margin-left: 6px;
+  padding: 1px 7px; border-radius: 999px;
+  background: var(--kb-warn-border); color: #fff;
+  font-size: 11px; font-weight: 700;
+}
 .mnb .hw-dropzone {
   border: 1.5px dashed var(--accent-2); border-radius: var(--radius-md);
   background: var(--ai-card-bg); color: var(--ink);

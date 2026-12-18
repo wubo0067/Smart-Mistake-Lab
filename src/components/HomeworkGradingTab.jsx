@@ -28,6 +28,7 @@ import {
   formatTeacherCommentSections,
   summarizeQuestionsByPage,
   formatHomeworkAccuracyDisplay,
+  canStartHomeworkGrading,
 } from '../utils/homeworkGrading.js';
 import { HomeworkCropImportModal } from './HomeworkCropImportModal.jsx';
 
@@ -129,9 +130,9 @@ export function HomeworkGradingTab({
   const [filterSubject, setFilterSubject] = useState('');
   const [filterQuery, setFilterQuery] = useState('');
 
-  // 新建批改区
-  const [formSubject, setFormSubject] = useState(activeSubject || subjectList[0] || '数学');
-  const [formTitle, setFormTitle] = useState(() => buildDefaultPaperTitle(activeSubject || '数学'));
+  // 新建批改区（每次进入均强制重新选择科目，禁止继承上次或全局科目）
+  const [formSubject, setFormSubject] = useState('');
+  const [formTitle, setFormTitle] = useState('');
   const [titleTouched, setTitleTouched] = useState(false);
   const [formReference, setFormReference] = useState('');
   const [formRefOpen, setFormRefOpen] = useState(false);
@@ -218,6 +219,15 @@ export function HomeworkGradingTab({
     }
   }
 
+  function resetCreateSubject(resetTitle = false) {
+    setFormSubject('');
+    setFormError('');
+    if (resetTitle || !titleTouched) {
+      setTitleTouched(false);
+      setFormTitle('');
+    }
+  }
+
   useEffect(() => {
     loadPapers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -225,7 +235,7 @@ export function HomeworkGradingTab({
 
   useEffect(() => {
     if (!titleTouched) {
-      setFormTitle(buildDefaultPaperTitle(formSubject));
+      setFormTitle(formSubject ? buildDefaultPaperTitle(formSubject) : '');
     }
   }, [formSubject, titleTouched]);
 
@@ -289,6 +299,11 @@ export function HomeworkGradingTab({
   }
 
   async function handleStartGrading() {
+    const cleanSubject = formSubject.trim();
+    if (!cleanSubject) {
+      setFormError('请先选择作业卷所属科目');
+      return;
+    }
     if (draftPages.length === 0) {
       setFormError('请先上传或 Ctrl+V 粘贴至少 1 张作业卷图片');
       return;
@@ -307,8 +322,8 @@ export function HomeworkGradingTab({
         }))
       );
       const res = await API.createAndGradeHomework({
-        subject: formSubject,
-        title: formTitle.trim() || buildDefaultPaperTitle(formSubject),
+        subject: cleanSubject,
+        title: formTitle.trim() || buildDefaultPaperTitle(cleanSubject),
         grading_reference: formReference.trim(),
         pages: pagesPayload,
       });
@@ -324,8 +339,7 @@ export function HomeworkGradingTab({
         setDraftPages([]);
         setFormReference('');
         setFormRefOpen(false);
-        setTitleTouched(false);
-        setFormTitle(buildDefaultPaperTitle(formSubject));
+        resetCreateSubject(true);
         setView('detail');
         if (res.error) {
           flash(`原卷已保存，但 AI 批改失败：${res.error}`);
@@ -429,6 +443,7 @@ export function HomeworkGradingTab({
       setPaperDetail(null);
       setActivePaperId(null);
       await loadPapers();
+      resetCreateSubject(true);
       setView('create');
       flash('已删除该份作业卷记录');
     } catch (e) {
@@ -578,6 +593,7 @@ export function HomeworkGradingTab({
                 onClick={() => {
                   setView('create');
                   setActivePaperId(null);
+                  resetCreateSubject(false);
                 }}
                 title="上传新作业卷进行批改"
               >
@@ -695,8 +711,8 @@ export function HomeworkGradingTab({
                     整卷多图联合识别（选择、填空、解答题逐行核查步骤与扣分点），按科目自动归档至本地作业卷目录。
                   </p>
                 </div>
-                <div className="hw-dir-chip" title={effectiveHomeworkDir}>
-                  📁 归档：{effectiveHomeworkDir || '默认本地目录'}/{formSubject}/
+                <div className={'hw-dir-chip' + (!formSubject ? ' pending' : '')} title={effectiveHomeworkDir}>
+                  📁 归档：{effectiveHomeworkDir || '默认本地目录'}/{formSubject || '<请先选择科目>'}/
                   <button type="button" className="hw-link-btn" onClick={onGoConfig} title="修改作业卷目录">
                     <Settings size={12} />
                   </button>
@@ -704,15 +720,21 @@ export function HomeworkGradingTab({
               </div>
 
               <div className="hw-form-grid">
-                <div className="ps-form-row">
-                  <label className="ps-form-label">科目</label>
+                <div className={'ps-form-row hw-subject-row' + (!formSubject ? ' unselected' : '')}>
+                  <label className="ps-form-label">
+                    科目
+                    {!formSubject && <span className="hw-required-pill">必选 · 请先选择科目</span>}
+                  </label>
                   <div className="ps-pill-group">
                     {subjectList.map((s) => (
                       <button
                         key={s}
                         type="button"
                         className={'ps-pill' + (formSubject === s ? ' active' : '')}
-                        onClick={() => setFormSubject(s)}
+                        onClick={() => {
+                          setFormSubject(s);
+                          setFormError((prev) => (prev.includes('科目') ? '' : prev));
+                        }}
                       >
                         {s}
                       </button>
@@ -726,7 +748,7 @@ export function HomeworkGradingTab({
                     className="ps-text-input"
                     value={formTitle}
                     onChange={(e) => { setFormTitle(e.target.value); setTitleTouched(true); }}
-                    placeholder="例如：八上数学二次函数周练"
+                    placeholder={formSubject ? '例如：八上数学二次函数周练' : '请先在左侧选择科目，将自动生成默认卷名（也可手动输入）'}
                   />
                 </div>
               </div>
@@ -870,7 +892,7 @@ export function HomeworkGradingTab({
                 <button
                   type="button"
                   className="btn-primary hw-submit-btn"
-                  disabled={grading || draftPages.length === 0}
+                  disabled={!canStartHomeworkGrading({ subject: formSubject, pageCount: draftPages.length, grading })}
                   onClick={handleStartGrading}
                 >
                   {grading ? (
@@ -878,10 +900,17 @@ export function HomeworkGradingTab({
                       <Loader2 size={16} className="spin" />
                       AI {formSubject}老师正在逐题批改中（约 20~60 秒，请勿关闭）…
                     </>
+                  ) : !formSubject ? (
+                    <>
+                      <AlertCircle size={16} />
+                      {draftPages.length > 0
+                        ? `请先选择科目后再批改（已添 ${draftPages.length} 页）`
+                        : '请先选择科目并添加作业卷'}
+                    </>
                   ) : (
                     <>
                       <ClipboardCheck size={16} />
-                      开始 AI 老师批改（共 {draftPages.length} 页）
+                      开始 AI {formSubject}老师批改（共 {draftPages.length} 页）
                     </>
                   )}
                 </button>

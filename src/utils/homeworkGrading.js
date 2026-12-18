@@ -45,10 +45,15 @@ export const STEP_STATUS_META = {
 };
 
 export function buildDefaultPaperTitle(subject, now = new Date()) {
-  const subj = String(subject || '数学').trim() || '数学';
+  const subj = String(subject || '').trim();
+  if (!subj) return '';
   const mm = String(now.getMonth() + 1).padStart(2, '0');
   const dd = String(now.getDate()).padStart(2, '0');
   return `${subj}作业卷 · ${mm}-${dd}`;
+}
+
+export function canStartHomeworkGrading({ subject = '', pageCount = 0, grading = false } = {}) {
+  return Boolean(String(subject || '').trim()) && Number(pageCount) > 0 && !grading;
 }
 
 export function computeHomeworkAccuracy({ correct = 0, partial = 0, total = 0 } = {}) {
